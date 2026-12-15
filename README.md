@@ -166,7 +166,7 @@ The first time Holdover creates a project's ledger, it adds the ledger's path to
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 148 tests, stdlib only (CI runs them on Windows, macOS and Linux)
+python3 -m unittest discover -s tests   # 154 tests, stdlib only (CI runs them on Windows, macOS and Linux)
 python3 demo/run_demo.py                # end-to-end demo through the real hooks
 claude plugin validate .
 ```
