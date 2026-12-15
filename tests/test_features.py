@@ -466,7 +466,12 @@ class ProjectsTests(ProjectCase):
         fake_home.mkdir()
         os.environ.pop("HOLDOVER_HOME")
         os.environ["XDG_CONFIG_HOME"] = str(fake_home / ".config")
-        self.assertEqual(registry.home(), fake_home / ".config" / "holdover")
+        old_appdata = os.environ.get("APPDATA")
+        self.addCleanup(lambda: os.environ.__setitem__("APPDATA", old_appdata) if old_appdata is not None
+                        else os.environ.pop("APPDATA", None))
+        os.environ["APPDATA"] = str(fake_home / "AppData")
+        expected = fake_home / ("AppData" if os.name == "nt" else ".config") / "holdover"
+        self.assertEqual(registry.home(), expected)
         # An empty .holdover folder (say, an old registry in a home folder) doesn't make a project.
         (fake_home / ".holdover").mkdir()
         sub = fake_home / "newproj"

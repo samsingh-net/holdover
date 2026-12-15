@@ -74,15 +74,16 @@ class ProjectCase(unittest.TestCase):
         payload = dict(payload)
         payload.setdefault("cwd", str(self.project))
         done = subprocess.run([sys.executable, str(ROOT / "hooks" / "run.py"), event],
-                              input=json.dumps(payload), capture_output=True, text=True,
+                              input=json.dumps(payload), capture_output=True, encoding="utf-8", errors="replace",
                               env=self.env(**env), timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         out = done.stdout.strip()
         return json.loads(out) if out else None
 
     def cli(self, *args, ok=True, **env):
+        # The CLI always writes UTF-8; read it that way whatever the console code page is.
         done = subprocess.run([sys.executable, str(ROOT / "bin" / "holdover"), *args], capture_output=True,
-                              text=True, cwd=str(self.project), env=self.env(**env), timeout=60)
+                              encoding="utf-8", errors="replace", cwd=str(self.project), env=self.env(**env), timeout=60)
         if ok is not None:
             self.assertEqual(done.returncode == 0, ok, f"{args}: {done.stdout}{done.stderr}")
         return done
