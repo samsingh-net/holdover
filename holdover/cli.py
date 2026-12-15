@@ -1,7 +1,7 @@
-"""The ``receipts`` command: read and change the asks ledger.
+"""The ``holdover`` command: read and change the asks ledger.
 
 Agents call it from their shell to close asks with proof; people call it (or
-``/receipts``) to see what's open.
+``/holdover``) to see what's open.
 """
 from __future__ import annotations
 
@@ -14,23 +14,23 @@ from . import __version__, config, evidence, ops, report
 from .ledger import ACTIVE, DONE, DROPPED, LedgerError
 
 EPILOG = """examples:
-  receipts list                         open and waiting asks
-  receipts close R-3 --cmd "pytest -q"  run the tests; close R-3 only if they pass
-  receipts close R-4 --file dist/report.pdf
-  receipts close R-5 --url https://github.com/o/r/pull/9 --fetch
-  receipts wait R-6 --reason "needs the person's API key"
-  receipts stats                        how often 'done' came with proof
+  holdover list                         open and waiting asks
+  holdover close A-3 --cmd "pytest -q"  run the tests; close A-3 only if they pass
+  holdover close A-4 --file dist/report.pdf
+  holdover close A-5 --url https://github.com/o/r/pull/9 --fetch
+  holdover wait A-6 --reason "needs the person's API key"
+  holdover stats                        how often 'done' came with proof
 """
 
 
 def _order(ask) -> tuple:
-    """Sort R-1, R-2 ... R-10 numerically; anything odd sorts last instead of crashing."""
+    """Sort A-1, A-2 ... A-10 numerically; anything odd sorts last instead of crashing."""
     tail = ask.id.split("-", 1)[-1]
     return (0, int(tail), "") if tail.isdigit() else (1, 0, ask.id)
 
 
 def _session(args) -> str | None:
-    return getattr(args, "session", None) or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("RECEIPTS_SESSION")
+    return getattr(args, "session", None) or os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("HOLDOVER_SESSION")
 
 
 def _print_ask(ask, verbose: bool = False) -> None:
@@ -52,8 +52,8 @@ def _print_ask(ask, verbose: bool = False) -> None:
 
 
 def cmd_init(settings, args) -> int:
-    settings.receipts_dir.mkdir(parents=True, exist_ok=True)
-    cfg = settings.receipts_dir / config.CONFIG_NAME
+    settings.holdover_dir.mkdir(parents=True, exist_ok=True)
+    cfg = settings.holdover_dir / config.CONFIG_NAME
     if not cfg.exists():
         cfg.write_text(json.dumps(config.DEFAULTS, indent=2) + "\n", encoding="utf-8")
     print(f"Ledger: {settings.ledger_path}")
@@ -209,7 +209,7 @@ def cmd_verify(settings, args) -> int:
         print("--rerun would run these commands from the ledger, in the project folder:")
         for ask_id, command in commands:
             print(f"  {ask_id}: {command}")
-        print("Read them first. If they're all yours, run: receipts verify --rerun --yes")
+        print("Read them first. If they're all yours, run: holdover verify --rerun --yes")
         return 2
     checked = 0
     for ask in sorted(state.values(), key=_order):
@@ -251,7 +251,7 @@ def cmd_export(settings, args) -> int:
 
 
 def _proof_args(parser) -> None:
-    parser.add_argument("--cmd", action="append", help="command Receipts runs itself; must exit 0 (repeatable)")
+    parser.add_argument("--cmd", action="append", help="command Holdover runs itself; must exit 0 (repeatable)")
     parser.add_argument("--file", action="append", help="file or folder that must exist (repeatable)")
     parser.add_argument("--url", action="append", help="link to the result (repeatable)")
     parser.add_argument("--fetch", action="store_true", help="fetch each --url and require a 2xx/3xx answer")
@@ -259,13 +259,13 @@ def _proof_args(parser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="receipts", description="Asks ledger with proof-gated 'done'.",
+    parser = argparse.ArgumentParser(prog="holdover", description="Asks ledger with proof-gated 'done'.",
                                      epilog=EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version=f"receipts {__version__}")
+    parser.add_argument("--version", action="version", version=f"holdover {__version__}")
     parser.add_argument("--session", help="session id (defaults to $CLAUDE_CODE_SESSION_ID)")
     sub = parser.add_subparsers(dest="command")
 
-    sub.add_parser("init", help="create .receipts/ with a default config")
+    sub.add_parser("init", help="create .holdover/ with a default config")
     sub.add_parser("path", help="print the ledger's path")
 
     p = sub.add_parser("add", help="log an ask by hand")
@@ -341,7 +341,7 @@ def main(argv: list | None = None) -> int:
     try:
         return COMMANDS[command](settings, args)
     except LedgerError as exc:
-        print(f"receipts: {exc}", file=sys.stderr)
+        print(f"holdover: {exc}", file=sys.stderr)
         return 1
 
 

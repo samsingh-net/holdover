@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay two Claude Code sessions through Receipts' real hooks and CLI.
+"""Replay two Claude Code sessions through Holdover' real hooks and CLI.
 
 Claude Code runs each hook as `python3 hooks/run.py <event>` with a JSON
 payload on stdin. This script does exactly that, in a throwaway project,
@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUN = [sys.executable, str(ROOT / "hooks" / "run.py")]
-CLI = [sys.executable, str(ROOT / "bin" / "receipts")]
+CLI = [sys.executable, str(ROOT / "bin" / "holdover")]
 
 
 def banner(text: str) -> None:
@@ -54,7 +54,7 @@ def hook(project: Path, event: str, payload: dict) -> None:
 
 def cli(project: Path, session: str, *args: str) -> None:
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_CODE_SESSION_ID": session}
-    print(f"$ receipts {shlex.join(args)}")
+    print(f"$ holdover {shlex.join(args)}")
     done = subprocess.run(CLI + list(args), capture_output=True, text=True, env=env, cwd=project)
     print(textwrap.indent((done.stdout + done.stderr).rstrip(), "    "))
 
@@ -76,47 +76,47 @@ def main() -> int:
                     self.assertEqual(slugify("Hi, there!"), "hi-there")
             """))
 
-        banner("Session A starts")
-        hook(project, "session-start", {"session_id": "A", "source": "startup"})
+        banner("Session 1 starts")
+        hook(project, "session-start", {"session_id": "s1", "source": "startup"})
 
         banner("The person asks for two things and a question")
-        hook(project, "prompt", {"session_id": "A", "prompt": "Make slugify strip punctuation so the tests pass"})
-        hook(project, "prompt", {"session_id": "A", "prompt": "Also add a README section on slugify"})
-        hook(project, "prompt", {"session_id": "A", "prompt": "does slugify handle unicode?"})
-        hook(project, "prompt", {"session_id": "A", "prompt": "thanks"})
+        hook(project, "prompt", {"session_id": "s1", "prompt": "Make slugify strip punctuation so the tests pass"})
+        hook(project, "prompt", {"session_id": "s1", "prompt": "Also add a README section on slugify"})
+        hook(project, "prompt", {"session_id": "s1", "prompt": "does slugify handle unicode?"})
+        hook(project, "prompt", {"session_id": "s1", "prompt": "thanks"})
 
         banner("Claude says it's done without proof and tries to stop")
-        hook(project, "stop", {"session_id": "A", "last_assistant_message":
+        hook(project, "stop", {"session_id": "s1", "last_assistant_message":
                                "Not yet for unicode. Both changes are done and all tests pass!"})
 
-        banner("Claude tries to close R-1 with the tests, but they still fail")
-        cli(project, "A", "close", "R-1", "--cmd", "python3 -m unittest -q")
+        banner("Claude tries to close A-1 with the tests, but they still fail")
+        cli(project, "s1", "close", "A-1", "--cmd", "python3 -m unittest -q")
 
         banner("Claude actually fixes the code, and the same proof now passes")
         (project / "slugify.py").write_text(
             "import re\n\ndef slugify(text):\n    return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')\n")
-        cli(project, "A", "close", "R-1", "--cmd", "python3 -m unittest -q")
+        cli(project, "s1", "close", "A-1", "--cmd", "python3 -m unittest -q")
 
         banner("Claude tries to edit the ledger directly")
-        hook(project, "pre-tool", {"session_id": "A", "tool_name": "Bash",
-                                   "tool_input": {"command": "sed -i 's/open/done/' .receipts/ledger.jsonl"}})
+        hook(project, "pre-tool", {"session_id": "s1", "tool_name": "Bash",
+                                   "tool_input": {"command": "sed -i 's/open/done/' .holdover/ledger.jsonl"}})
 
         banner("Claude stops again with the README still undone")
-        hook(project, "stop", {"session_id": "A", "last_assistant_message": "Slugify is fixed and tested."})
-        cli(project, "A", "wait", "R-2", "--reason", "the person wants to pick the README tone first")
-        hook(project, "stop", {"session_id": "A", "last_assistant_message": "Fixed slugify; README waits on you."})
+        hook(project, "stop", {"session_id": "s1", "last_assistant_message": "Slugify is fixed and tested."})
+        cli(project, "s1", "wait", "A-2", "--reason", "the person wants to pick the README tone first")
+        hook(project, "stop", {"session_id": "s1", "last_assistant_message": "Fixed slugify; README waits on you."})
 
-        banner("Next day: session B starts fresh")
-        cli(project, "B", "reopen", "R-2", "--reason", "tone picked: short and plain")
-        hook(project, "session-start", {"session_id": "B", "source": "startup"})
-        cli(project, "B", "claim", "R-2")
+        banner("Next day: session 2 starts fresh")
+        cli(project, "s2", "reopen", "A-2", "--reason", "tone picked: short and plain")
+        hook(project, "session-start", {"session_id": "s2", "source": "startup"})
+        cli(project, "s2", "claim", "A-2")
         (project / "README.md").write_text("# slugify-lib\n\n## slugify\nTurns text into URL-safe slugs.\n")
-        cli(project, "B", "close", "R-2", "--file", "README.md")
+        cli(project, "s2", "close", "A-2", "--file", "README.md")
 
         banner("What the person sees")
-        cli(project, "B", "list", "--all")
-        cli(project, "B", "stats")
-        cli(project, "B", "verify", "--rerun", "--yes")
+        cli(project, "s2", "list", "--all")
+        cli(project, "s2", "stats")
+        cli(project, "s2", "verify", "--rerun", "--yes")
     return 0
 
 

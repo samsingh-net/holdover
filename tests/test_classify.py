@@ -1,7 +1,7 @@
 import unittest
 
 from helpers import ROOT  # noqa: F401
-from receipts.classify import classify
+from holdover.classify import classify
 
 
 class ClassifyTests(unittest.TestCase):
@@ -75,7 +75,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertTrue(classify("[bot] nightly", skip_patterns=["(unclosed"]).is_ask)
 
     def test_own_command_and_empty(self):
-        self.assertFalse(classify("/receipts stats").is_ask)
+        self.assertFalse(classify("/holdover stats").is_ask)
         self.assertFalse(classify("   ").is_ask)
         self.assertTrue(classify("/deploy staging").is_ask)
 

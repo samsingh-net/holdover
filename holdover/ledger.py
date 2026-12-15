@@ -3,7 +3,7 @@
 Every change to an ask is a new event line; nothing is ever rewritten. The
 current state of each ask is rebuilt by replaying the file. Each line carries
 ``prev``, the SHA-256 of the line before it, so an edit, a deletion or a
-reordering anywhere in the file shows up in ``receipts verify``. That makes the
+reordering anywhere in the file shows up in ``holdover verify``. That makes the
 file tamper-evident, not tamper-proof: someone who rewrites the whole chain can
 still fool it, which is why the plugin also blocks direct edits to the file.
 """
@@ -82,15 +82,15 @@ def _file_lock(lock_path: Path, timeout: float = 10.0) -> Iterator[None]:
 
 
 GITIGNORE_TEXT = (
-    "# Receipts keeps its ledger out of git by default: it holds your prompts and\n"
+    "# Holdover keeps its ledger out of git by default: it holds your prompts and\n"
     "# command output. Delete this file if you want to commit and share the ledger.\n"
     "*\n"
 )
 
 
 def _ensure_gitignore(folder: Path) -> None:
-    """Keep a fresh .receipts/ folder out of git unless the person opts in."""
-    if folder.name != ".receipts":
+    """Keep a fresh .holdover/ folder out of git unless the person opts in."""
+    if folder.name != ".holdover":
         return
     marker = folder / ".gitignore"
     seen = folder / ".gitignore-set"
@@ -98,7 +98,7 @@ def _ensure_gitignore(folder: Path) -> None:
         return
     try:
         marker.write_text(GITIGNORE_TEXT, encoding="utf-8")
-        seen.write_text("Receipts wrote .gitignore once; it won't add it back if you delete it.\n", encoding="utf-8")
+        seen.write_text("Holdover wrote .gitignore once; it won't add it back if you delete it.\n", encoding="utf-8")
     except OSError:
         pass
 
@@ -234,10 +234,10 @@ class _Txn:
         for event in self.events:
             if event.get("event") == "open":
                 try:
-                    highest = max(highest, int(str(event.get("id", "R-0")).split("-", 1)[1]))
+                    highest = max(highest, int(str(event.get("id", "A-0")).split("-", 1)[1]))
                 except (IndexError, ValueError):
                     continue
-        return f"R-{highest + 1}"
+        return f"A-{highest + 1}"
 
     def append(self, event: dict) -> dict:
         raw = self.ledger._append_raw(event, self._last)
@@ -257,9 +257,9 @@ class _Txn:
 def normalize_id(ask_id: str) -> str:
     text = str(ask_id).strip().upper()
     if text.isdigit():
-        return f"R-{text}"
-    if text.startswith("R") and text[1:].isdigit():
-        return f"R-{text[1:]}"
+        return f"A-{text}"
+    if text.startswith("A") and text[1:].isdigit():
+        return f"A-{text[1:]}"
     return text
 
 

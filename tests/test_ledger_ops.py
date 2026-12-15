@@ -3,9 +3,9 @@ import threading
 import unittest
 
 from helpers import ProjectCase
-from receipts import ops
-from receipts.ledger import Ledger, LedgerError, normalize_id
-from receipts import evidence as ev
+from holdover import ops
+from holdover.ledger import Ledger, LedgerError, normalize_id
+from holdover import evidence as ev
 
 
 class LedgerTests(ProjectCase):
@@ -13,14 +13,14 @@ class LedgerTests(ProjectCase):
         s = self.settings()
         a = ops.open_ask(s, "Add retries", session="s1")
         b = ops.open_ask(s, "what is X?", kind="question", session="s1")
-        self.assertEqual((a.id, b.id), ("R-1", "R-2"))
+        self.assertEqual((a.id, b.id), ("A-1", "A-2"))
         state = ops.ledger_for(s).state()
-        self.assertEqual(state["R-1"].status, "open")
-        self.assertEqual(state["R-2"].kind, "question")
+        self.assertEqual(state["A-1"].status, "open")
+        self.assertEqual(state["A-2"].kind, "question")
 
     def test_normalize_id(self):
-        for raw in ("3", "r3", "R-3", " r-3 "):
-            self.assertEqual(normalize_id(raw), "R-3")
+        for raw in ("3", "a3", "A-3", " a-3 "):
+            self.assertEqual(normalize_id(raw), "A-3")
 
     def test_chain_detects_edits_and_deletions(self):
         s = self.settings()
@@ -66,7 +66,7 @@ class LedgerTests(ProjectCase):
         self.assertEqual(ledger.verify_chain(), [])
         state = ledger.state()
         self.assertEqual(len(state), 60)
-        self.assertEqual(sorted(state, key=lambda i: int(i[2:]))[-1], "R-60")
+        self.assertEqual(sorted(state, key=lambda i: int(i[2:]))[-1], "A-60")
 
     def test_secrets_are_redacted_and_long_text_clipped(self):
         s = self.settings()
@@ -84,13 +84,13 @@ class RobustnessTests(ProjectCase):
         with ledger.path.open("a") as fh:
             fh.write('{"event":"op')  # hook killed mid-write
         ops.open_ask(s, "two", session="s1")
-        self.assertEqual(sorted(ledger.state()), ["R-1", "R-2"])
+        self.assertEqual(sorted(ledger.state()), ["A-1", "A-2"])
         self.assertEqual(len(ledger.read().bad_lines), 1)
 
-    def test_receipts_folder_is_gitignored_once(self):
+    def test_holdover_folder_is_gitignored_once(self):
         s = self.settings()
         ops.open_ask(s, "one")
-        ignore = self.project / ".receipts" / ".gitignore"
+        ignore = self.project / ".holdover" / ".gitignore"
         self.assertIn("*", ignore.read_text())
         ignore.unlink()  # person opts in to committing the ledger
         ops.open_ask(s, "two")
@@ -111,7 +111,7 @@ class CloseTests(ProjectCase):
     def test_passing_command_verifies(self):
         s = self.settings()
         ops.open_ask(s, "make tests pass", session="s1")
-        ask = ops.close_ask(s, "R-1", ops.build_proofs(s, cmds=["true"]), session="s1")
+        ask = ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]), session="s1")
         self.assertEqual(ask.status, "done")
         self.assertTrue(ask.verified)
 
@@ -119,9 +119,9 @@ class CloseTests(ProjectCase):
         s = self.settings()
         ops.open_ask(s, "make tests pass", session="s1")
         with self.assertRaises(LedgerError) as caught:
-            ops.close_ask(s, "R-1", ops.build_proofs(s, cmds=["exit 3"]), session="s1")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["exit 3"]), session="s1")
         self.assertIn("exit 3", str(caught.exception))
-        ask = ops.ledger_for(s).state()["R-1"]
+        ask = ops.ledger_for(s).state()["A-1"]
         self.assertEqual(ask.status, "open")
         self.assertEqual(len(ask.evidence), 1)
         self.assertFalse(ask.evidence[0]["ok"])
@@ -130,25 +130,25 @@ class CloseTests(ProjectCase):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
         with self.assertRaises(LedgerError):
-            ops.close_ask(s, "R-1", ops.build_proofs(s, cmds=["true", "false"]), session="s1")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true", "false"]), session="s1")
 
     def test_note_needs_unverified_flag(self):
         s = self.settings()
         ops.open_ask(s, "talk to legal", session="s1")
         with self.assertRaises(LedgerError):
-            ops.close_ask(s, "R-1", ops.build_proofs(s, notes=["emailed them"]), session="s1")
-        ask = ops.close_ask(s, "R-1", [], session="s1", allow_unverified=True, reason="emailed them")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, notes=["emailed them"]), session="s1")
+        ask = ops.close_ask(s, "A-1", [], session="s1", allow_unverified=True, reason="emailed them")
         self.assertEqual(ask.status, "done")
         self.assertFalse(ask.verified)
 
     def test_unverified_can_be_switched_off(self):
-        (self.project / ".receipts").mkdir()
-        (self.project / ".receipts" / "config.json").write_text('{"allow_unverified": false}')
+        (self.project / ".holdover").mkdir()
+        (self.project / ".holdover" / "config.json").write_text('{"allow_unverified": false}')
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
-        ops.add_proofs(s, "R-1", ops.build_proofs(s, notes=["did it"]), session="s1")
+        ops.add_proofs(s, "A-1", ops.build_proofs(s, notes=["did it"]), session="s1")
         with self.assertRaises(LedgerError):
-            ops.close_ask(s, "R-1", [], session="s1", allow_unverified=True)
+            ops.close_ask(s, "A-1", [], session="s1", allow_unverified=True)
 
     def test_file_proof(self):
         s = self.settings()
@@ -160,7 +160,7 @@ class CloseTests(ProjectCase):
         folder = ev.check_file(".", self.project)
         self.assertTrue(folder["ok"])
         self.assertFalse(folder["verified"])  # a folder is cited, never verified
-        ask = ops.close_ask(s, "R-1", ops.build_proofs(s, files=["out.txt"]), session="s1")
+        ask = ops.close_ask(s, "A-1", ops.build_proofs(s, files=["out.txt"]), session="s1")
         self.assertTrue(ask.verified)
         self.assertEqual(len(ask.evidence[0]["sha256"]), 64)
 
@@ -182,9 +182,9 @@ class CloseTests(ProjectCase):
     def test_closed_ask_cannot_close_again(self):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
-        ops.close_ask(s, "R-1", ops.build_proofs(s, cmds=["true"]), session="s1")
+        ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]), session="s1")
         with self.assertRaises(LedgerError):
-            ops.close_ask(s, "R-1", ops.build_proofs(s, cmds=["true"]), session="s1")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]), session="s1")
 
 
 class TransitionTests(ProjectCase):
@@ -192,51 +192,51 @@ class TransitionTests(ProjectCase):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
         with self.assertRaises(LedgerError):
-            ops.wait_ask(s, "R-1", "")
-        self.assertEqual(ops.wait_ask(s, "R-1", "needs the person's key").status, "waiting")
-        self.assertEqual(ops.drop_ask(s, "R-1", "no longer needed").status, "dropped")
-        self.assertEqual(ops.reopen_ask(s, "R-1", "needed after all").status, "open")
-        history = [h["event"] for h in ops.ledger_for(s).state()["R-1"].history]
+            ops.wait_ask(s, "A-1", "")
+        self.assertEqual(ops.wait_ask(s, "A-1", "needs the person's key").status, "waiting")
+        self.assertEqual(ops.drop_ask(s, "A-1", "no longer needed").status, "dropped")
+        self.assertEqual(ops.reopen_ask(s, "A-1", "needed after all").status, "open")
+        history = [h["event"] for h in ops.ledger_for(s).state()["A-1"].history]
         self.assertEqual(history[-3:], ["wait", "drop", "reopen"])
 
     def test_claim_moves_ownership(self):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
-        ask = ops.claim_ask(s, "R-1", "s2")
+        ask = ops.claim_ask(s, "A-1", "s2")
         self.assertTrue(ask.belongs_to("s2"))
         with self.assertRaises(LedgerError):
-            ops.claim_ask(s, "R-1", None)
+            ops.claim_ask(s, "A-1", None)
 
     def test_retype_and_answer(self):
         s = self.settings()
         ops.open_ask(s, "is it fast?", kind="question", session="s1")
-        ops.retype_ask(s, "R-1", "task")
-        self.assertEqual(ops.ledger_for(s).state()["R-1"].kind, "task")
+        ops.retype_ask(s, "A-1", "task")
+        self.assertEqual(ops.ledger_for(s).state()["A-1"].kind, "task")
         with self.assertRaises(LedgerError):
-            ops.retype_ask(s, "R-1", "question")  # would let the next reply close a task
-        ops.retype_ask(s, "R-1", "question", reason="it really was just a question")
-        ask = ops.answer_question(s, "R-1", "Yes, p95 is 40 ms.", session="s1")
+            ops.retype_ask(s, "A-1", "question")  # would let the next reply close a task
+        ops.retype_ask(s, "A-1", "question", reason="it really was just a question")
+        ask = ops.answer_question(s, "A-1", "Yes, p95 is 40 ms.", session="s1")
         self.assertEqual(ask.status, "done")
         self.assertEqual(ask.evidence[-1]["type"], "reply")
 
     def test_parent_must_exist(self):
         s = self.settings()
         with self.assertRaises(LedgerError):
-            ops.open_ask(s, "child", parent="R-9")
+            ops.open_ask(s, "child", parent="A-9")
         ops.open_ask(s, "parent")
-        self.assertEqual(ops.open_ask(s, "child", parent="1").parent, "R-1")
+        self.assertEqual(ops.open_ask(s, "child", parent="1").parent, "A-1")
 
 
 class GateCountTests(ProjectCase):
     def test_streak_resets_on_other_activity(self):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
-        ops.record_gate(s, "s1", "block", ["R-1"], False)
-        ops.record_gate(s, "s1", "block", ["R-1"], False)
-        ops.record_gate(s, "s2", "block", ["R-9"], False)
+        ops.record_gate(s, "s1", "block", ["A-1"], False)
+        ops.record_gate(s, "s1", "block", ["A-1"], False)
+        ops.record_gate(s, "s2", "block", ["A-9"], False)
         events = ops.ledger_for(s).events()
         self.assertEqual(ops.gate_streak(events, "s1"), 2)
-        ops.add_proofs(s, "R-1", ops.build_proofs(s, notes=["progress"]), session="s1")
+        ops.add_proofs(s, "A-1", ops.build_proofs(s, notes=["progress"]), session="s1")
         self.assertEqual(ops.gate_streak(ops.ledger_for(s).events(), "s1"), 0)
         self.assertEqual(ops.blocks_since_prompt(ops.ledger_for(s).events(), "s1"), 2)
         ops.open_ask(s, "new ask", session="s1")

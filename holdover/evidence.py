@@ -2,16 +2,16 @@
 
 Kinds of proof, strongest first:
 
-* ``cmd``  - Receipts runs the command itself and keeps the exit code and the
+* ``cmd``  - Holdover runs the command itself and keeps the exit code and the
   tail of the output. Only exit code 0 counts. The agent can't fake this one,
-  because the agent never reports the result: Receipts observes it.
-* ``file`` - the file must exist; Receipts keeps its SHA-256 and size so a
-  later ``receipts verify`` can tell whether it changed or vanished.
+  because the agent never reports the result: Holdover observes it.
+* ``file`` - the file must exist; Holdover keeps its SHA-256 and size so a
+  later ``holdover verify`` can tell whether it changed or vanished.
 * ``url``  - a link (a pull request, a deployed page). Counted as verified only
   when fetched with ``--fetch`` and it answers 2xx/3xx; otherwise it is cited.
 * ``note`` - free text. Always cited, never verified.
 
-"Verified" means Receipts itself saw it. "Cited" means the agent says so.
+"Verified" means Holdover itself saw it. "Cited" means the agent says so.
 """
 from __future__ import annotations
 
@@ -137,7 +137,7 @@ def check_url(url: str, fetch: bool, timeout: int = 15) -> dict:
     if not fetch:
         proof.update(ok=True, verified=False, checked=False)
         return proof
-    request = urllib.request.Request(url, method="GET", headers={"User-Agent": "receipts-verifier/0.1"})
+    request = urllib.request.Request(url, method="GET", headers={"User-Agent": "holdover-verifier/0.1"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - http(s) only, checked above
             status = response.status

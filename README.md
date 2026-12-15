@@ -1,20 +1,20 @@
-# Receipts
+# Holdover
 
 **An asks ledger for Claude Code: every request you make is logged, carried into the next session, and can't be called "done" without proof.**
 
-Agents say "done" a lot. Sometimes the tests didn't run, the file was never written, or the second half of your message was quietly forgotten. Receipts keeps a small, append-only ledger of what you asked for, and the session can't end while one of your asks is still open and unproven.
+Agents say "done" a lot. Sometimes the tests didn't run, the file was never written, or the second half of your message was quietly forgotten. Holdover keeps a small, append-only ledger of what you asked for, and the session can't end while one of your asks is still open and unproven.
 
-> **Name note:** this is a working name. An Anthropic-verified plugin called `receipts` already exists (a personal impact report). This project will be renamed before it's published.
+A holdover is something left from before that still needs dealing with. That's every unfinished ask: Holdover keeps it in front of the agent until it's done, waiting on you, or dropped with a reason.
 
 ## What it does
 
-- **Logs every ask.** Each prompt you type becomes an ask (`R-1`, `R-2`...). Acknowledgements ("ok", "thanks", "go") and messages from tools or other sessions aren't logged.
+- **Logs every ask.** Each prompt you type becomes an ask (`A-1`, `A-2`...). Acknowledgements ("ok", "thanks", "go") and messages from tools or other sessions aren't logged.
 - **Gates "done" on proof.** When Claude tries to stop with your asks still open, the Stop hook sends it back with the list. It has three honest ways out: close the ask with proof, mark it waiting on you, or drop it with a reason.
-- **Checks the proof itself.** `--cmd` proofs are run by Receipts, not trusted: exit 0 is verified, anything else keeps the ask open and is recorded. File proofs are hashed. Links are cited, or fetched with `--fetch`.
+- **Checks the proof itself.** `--cmd` proofs are run by Holdover, not trusted: exit 0 is verified, anything else keeps the ask open and is recorded. File proofs are hashed. Links are cited, or fetched with `--fetch`.
 - **Never traps a session.** After two blocks in a row (and at most six per prompt) it lets the session stop and tells you what's still open. Background work and scheduled wake-ups are never blocked.
-- **Carries asks across sessions.** A new session starts with the open asks from earlier ones in its context. Older asks don't block it; Claude picks one up only when you ask, with `receipts claim`.
+- **Carries asks across sessions.** A new session starts with the open asks from earlier ones in its context. Older asks don't block it; Claude picks one up only when you ask, with `holdover claim`.
 - **Answers questions.** A plain question ("what does X do?") is logged as a question and closed by the reply that answers it.
-- **Is tamper-evident.** Every line carries the hash of the one before it, and Claude is blocked from editing the ledger directly. `receipts verify` checks the chain and re-checks the proof.
+- **Is tamper-evident.** Every line carries the hash of the one before it, and Claude is blocked from editing the ledger directly. `holdover verify` checks the chain and re-checks the proof.
 
 ## What it looks like
 
@@ -22,42 +22,42 @@ From [`demo/transcript.txt`](demo/transcript.txt), produced by `python3 demo/run
 
 ```text
 [stop hook] BLOCKED the stop. Claude is told:
-    You said this is done, but Receipts has no proof for: R-1 "Make slugify strip punctuation so
-    the tests pass"; R-2 "Also add a README section on slugify". For each one, either close it with
+    You said this is done, but Holdover has no proof for: A-1 "Make slugify strip punctuation so
+    the tests pass"; A-2 "Also add a README section on slugify". For each one, either close it with
     proof ..., mark it waiting on the person ..., or drop it with a reason ...
 
-$ receipts close R-1 --cmd 'python3 -m unittest -q'
+$ holdover close A-1 --cmd 'python3 -m unittest -q'
       [FAIL] cmd (failed): python3 -m unittest -q  -> exit 1, 0.06s
           | AssertionError: 'hi,-there!' != 'hi-there'
-    receipts: R-1 stays open: `python3 -m unittest -q` exited 1
+    holdover: A-1 stays open: `python3 -m unittest -q` exited 1
 
-$ receipts close R-1 --cmd 'python3 -m unittest -q'      # after the real fix
-    Closed R-1 with proof: Make slugify strip punctuation so the tests pass
+$ holdover close A-1 --cmd 'python3 -m unittest -q'      # after the real fix
+    Closed A-1 with proof: Make slugify strip punctuation so the tests pass
       [ok ] cmd (verified): python3 -m unittest -q  -> exit 0, 0.06s
 ```
 
 ## Install
 
-Receipts needs Python 3.9+ on your `PATH` as `python3`. It has no dependencies.
+Holdover needs Python 3.9+ on your `PATH` as `python3`. It has no dependencies.
 
 Try it for one session without installing:
 
 ```bash
-claude --plugin-dir /path/to/receipts
+claude --plugin-dir /path/to/holdover
 ```
 
 Or add it as a local marketplace and install it (inside Claude Code):
 
 ```text
-/plugin marketplace add /path/to/receipts
-/plugin install receipts@receipts-local
+/plugin marketplace add /path/to/holdover
+/plugin install holdover@holdover-local
 ```
 
-While the plugin is enabled, its `bin/` folder is on the Bash tool's `PATH`, so Claude can run `receipts` directly. To use the CLI yourself, run `/path/to/receipts/bin/receipts` or add that folder to your `PATH`.
+While the plugin is enabled, its `bin/` folder is on the Bash tool's `PATH`, so Claude can run `holdover` directly. To use the CLI yourself, run `/path/to/holdover/bin/holdover` or add that folder to your `PATH`.
 
 ## Using it
 
-Mostly you don't. Ask for things as usual. Run `/receipts` to see what's open, `/receipts all` for everything, `/receipts stats` for the numbers, or `/receipts R-3` for one ask with its proof.
+Mostly you don't. Ask for things as usual. Run `/holdover` to see what's open, `/holdover all` for everything, `/holdover stats` for the numbers, or `/holdover A-3` for one ask with its proof.
 
 A few prompt prefixes help when the guess is wrong:
 
@@ -70,33 +70,33 @@ A few prompt prefixes help when the guess is wrong:
 
 | Command | What it does |
 |---|---|
-| `receipts list [--all] [--json] [--owner SESSION]` | Open and waiting asks (default command). |
-| `receipts show R-3 [--json]` | One ask with its history and proof. |
-| `receipts add "text" [--kind question] [--parent R-1]` | Log an ask by hand, or split one message into several asks. |
-| `receipts close R-3 --cmd "..." --file PATH --url URL [--fetch]` | Close with proof. Every proof must pass. |
-| `receipts close R-3 --note "..." --unverified` | Close with cited proof only. Counted separately in the stats. |
-| `receipts evidence R-3 ...` | Attach proof without closing. |
-| `receipts wait R-3 --reason "..."` | Waiting on you or someone else. Doesn't block the session. |
-| `receipts drop R-3 --reason "..."` | Not doing it, and why. |
-| `receipts reopen R-3 --reason "..."` | Reopen a waiting, done or dropped ask. |
-| `receipts claim R-3` | Make an older ask this session's responsibility. |
-| `receipts retype R-3 task` | Switch between task and question. Task to question needs `--reason`. |
-| `receipts stats [--json]` | How often "done" came with proof. |
-| `receipts verify [--rerun [--yes]]` | Check the hash chain and that cited proof still holds. |
-| `receipts export` | A Markdown table of every ask, for a PR or a status note. |
+| `holdover list [--all] [--json] [--owner SESSION]` | Open and waiting asks (default command). |
+| `holdover show A-3 [--json]` | One ask with its history and proof. |
+| `holdover add "text" [--kind question] [--parent A-1]` | Log an ask by hand, or split one message into several asks. |
+| `holdover close A-3 --cmd "..." --file PATH --url URL [--fetch]` | Close with proof. Every proof must pass. |
+| `holdover close A-3 --note "..." --unverified` | Close with cited proof only. Counted separately in the stats. |
+| `holdover evidence A-3 ...` | Attach proof without closing. |
+| `holdover wait A-3 --reason "..."` | Waiting on you or someone else. Doesn't block the session. |
+| `holdover drop A-3 --reason "..."` | Not doing it, and why. |
+| `holdover reopen A-3 --reason "..."` | Reopen a waiting, done or dropped ask. |
+| `holdover claim A-3` | Make an older ask this session's responsibility. |
+| `holdover retype A-3 task` | Switch between task and question. Task to question needs `--reason`. |
+| `holdover stats [--json]` | How often "done" came with proof. |
+| `holdover verify [--rerun [--yes]]` | Check the hash chain and that cited proof still holds. |
+| `holdover export` | A Markdown table of every ask, for a PR or a status note. |
 
 ### Proof kinds
 
 | Proof | Verified when |
 |---|---|
-| `--cmd "pytest -q"` | Receipts runs it in the project folder and it exits 0 within `cmd_timeout`. |
+| `--cmd "pytest -q"` | Holdover runs it in the project folder and it exits 0 within `cmd_timeout`. |
 | `--file path` | The file exists; its size and SHA-256 are stored. A folder counts as cited, not verified. |
 | `--url https://...` | Only with `--fetch` and a 2xx/3xx answer. Without `--fetch` it's cited. |
 | `--note "..."` | Never. Cited only, and needs `--unverified` to close. |
 
 ## Configuration
 
-`receipts init` writes `.receipts/config.json`. Defaults:
+`holdover init` writes `.holdover/config.json`. Defaults:
 
 ```json
 {
@@ -112,25 +112,25 @@ A few prompt prefixes help when the guess is wrong:
 }
 ```
 
-Environment variables: `RECEIPTS_DISABLE=1` turns every hook off; `RECEIPTS_LEDGER=/path/file.jsonl` puts the ledger somewhere else; `RECEIPTS_DEBUG=1` prints hook errors in full.
+Environment variables: `HOLDOVER_DISABLE=1` turns every hook off; `HOLDOVER_LEDGER=/path/file.jsonl` puts the ledger somewhere else; `HOLDOVER_DEBUG=1` prints hook errors in full.
 
 ## The ledger
 
-`.receipts/ledger.jsonl` in your project (the nearest folder with `.receipts/`, else the git root). One JSON event per line: `open`, `evidence`, `close`, `wait`, `drop`, `reopen`, `claim`, `retype`, `gate`. Each line stores `prev`, the SHA-256 of the line before it, so an edited or deleted line breaks the chain. Writes take a file lock, so parallel sessions are safe.
+`.holdover/ledger.jsonl` in your project (the nearest folder with `.holdover/`, else the git root). One JSON event per line: `open`, `evidence`, `close`, `wait`, `drop`, `reopen`, `claim`, `retype`, `gate`. Each line stores `prev`, the SHA-256 of the line before it, so an edited or deleted line breaks the chain. Writes take a file lock, so parallel sessions are safe.
 
-The folder is **git-ignored by default** (Receipts writes `.receipts/.gitignore` once), because it holds your prompts and command output. Delete that `.gitignore` if your team wants to share the ledger; Receipts won't put it back.
+The folder is **git-ignored by default** (Holdover writes `.holdover/.gitignore` once), because it holds your prompts and command output. Delete that `.gitignore` if your team wants to share the ledger; Holdover won't put it back.
 
 ## The numbers
 
-`receipts stats` reports what the ledger shows, nothing more: asks logged, done with verified proof, done unverified, dropped, stops blocked, "done" claims caught (the agent said it was done while an ask had no proof), gate overrides, and median time to done. The headline is **share done with proof**.
+`holdover stats` reports what the ledger shows, nothing more: asks logged, done with verified proof, done unverified, dropped, stops blocked, "done" claims caught (the agent said it was done while an ask had no proof), gate overrides, and median time to done. The headline is **share done with proof**.
 
 ## Limits, honestly
 
-- **Tamper-evident, not tamper-proof.** The hash chain shows edits, and Claude's file and shell tools are blocked from writing the ledger, but anything with shell access can rewrite a file some other way. Receipts keeps an honest agent honest; it is not a security boundary.
-- **Ask detection is a heuristic.** It treats questions with no request in them as questions and everything else as tasks. Use `!noask`, `!ask`, `receipts retype` or `drop` when it guesses wrong.
+- **Tamper-evident, not tamper-proof.** The hash chain shows edits, and Claude's file and shell tools are blocked from writing the ledger, but anything with shell access can rewrite a file some other way. Holdover keeps an honest agent honest; it is not a security boundary.
+- **Ask detection is a heuristic.** It treats questions with no request in them as questions and everything else as tasks. Use `!noask`, `!ask`, `holdover retype` or `drop` when it guesses wrong.
 - **A clarifying question isn't a stop reason.** If Claude ends a turn asking you something, it's told to mark the ask `wait` first.
-- **Windows is untested.** The hooks call `python3`; if that isn't on your `PATH`, they fail open and Receipts does nothing. `--cmd` proofs run in your system shell.
-- **Proof is only as good as the command.** `--cmd true` passes. The stats and `receipts show` make weak proof visible; they can't make it strong.
+- **Windows is untested.** The hooks call `python3`; if that isn't on your `PATH`, they fail open and Holdover does nothing. `--cmd` proofs run in your system shell.
+- **Proof is only as good as the command.** `--cmd true` passes. The stats and `holdover show` make weak proof visible; they can't make it strong.
 
 ## Development
 

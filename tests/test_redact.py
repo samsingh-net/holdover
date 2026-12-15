@@ -1,7 +1,7 @@
 import unittest
 
 from helpers import ROOT  # noqa: F401  (puts the package on sys.path)
-from receipts.redact import redact
+from holdover.redact import redact
 
 
 class RedactTests(unittest.TestCase):

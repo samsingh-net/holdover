@@ -1,10 +1,10 @@
 {
-  "name": "receipts-local",
+  "name": "holdover-local",
   "owner": {"name": "Sam Singh"},
-  "description": "Local marketplace for trying Receipts before it's published.",
+  "description": "Local marketplace for trying Holdover before it's published.",
   "plugins": [
     {
-      "name": "receipts",
+      "name": "holdover",
       "source": "./",
       "description": "Asks ledger with proof-gated \"done\".",
       "version": "0.1.0"

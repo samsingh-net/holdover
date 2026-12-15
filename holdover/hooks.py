@@ -1,6 +1,6 @@
 """Claude Code hook handlers.
 
-Called as ``python3 -m receipts.hooks <event>`` (or via ``hooks/run.py``) with
+Called as ``python3 -m holdover.hooks <event>`` (or via ``hooks/run.py``) with
 the hook's JSON on stdin. Each handler prints the JSON Claude Code expects, or
 nothing.
 
@@ -42,8 +42,8 @@ def claims_done(message: str | None) -> bool:
 def cli_command() -> str:
     """How the agent should call the CLI from its Bash tool."""
     if os.environ.get("CLAUDE_PLUGIN_ROOT"):
-        return "receipts"  # the plugin's bin/ is on the Bash tool's PATH
-    return f'python3 "{PLUGIN_ROOT / "bin" / "receipts"}"'
+        return "holdover"  # the plugin's bin/ is on the Bash tool's PATH
+    return f'python3 "{PLUGIN_ROOT / "bin" / "holdover"}"'
 
 
 def _emit(payload: dict) -> None:
@@ -111,8 +111,8 @@ def on_stop(data: dict) -> None:
     if streak >= limit or total >= 3 * limit:
         ops.record_gate(settings, session, "override", ids, claimed)
         _emit({"systemMessage": (
-            f"Receipts let this session stop after {max(streak, total)} reminders, but {', '.join(ids)} "
-            f"{'is' if len(ids) == 1 else 'are'} still open with no proof. Run /receipts to see them.")})
+            f"Holdover let this session stop after {max(streak, total)} reminders, but {', '.join(ids)} "
+            f"{'is' if len(ids) == 1 else 'are'} still open with no proof. Run /holdover to see them.")})
         return
     ops.record_gate(settings, session, "block", ids, claimed)
     _emit({"decision": "block", "reason": report.stop_reason(still_open, cli_command(), claimed)})
@@ -142,7 +142,7 @@ def _protected(settings) -> tuple[list, list]:
     paths = [ledger, ledger.with_suffix(".lock"), ledger.parent / config.CONFIG_NAME]
     names = [ledger.name]
     if ledger.parent.name == config.DIR_NAME:
-        paths = [ledger.parent]          # the whole .receipts/ folder is Receipts'
+        paths = [ledger.parent]          # the whole .holdover/ folder is Holdover'
         names.append(config.DIR_NAME)
     return paths, names
 
@@ -180,7 +180,7 @@ def on_pre_tool(data: dict) -> None:
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
             "permissionDecisionReason": (
-                "Receipts keeps the ledger append-only, so it can't be edited directly. "
+                "Holdover keeps the ledger append-only, so it can't be edited directly. "
                 f"Use `{cli_command()}` (close, wait, drop, reopen) to change an ask, "
                 f"and `{cli_command()} show <id>` or `list --json` to read it."),
         }})
@@ -204,8 +204,8 @@ def main(argv: list | None = None) -> int:
         data = json.loads(raw) if raw.strip() else {}
         HANDLERS[argv[0]](data)
     except Exception:  # noqa: BLE001 - a hook must never take the session down
-        sys.stderr.write("receipts: hook error (ignored, session continues)\n")
-        if os.environ.get("RECEIPTS_DEBUG"):
+        sys.stderr.write("holdover: hook error (ignored, session continues)\n")
+        if os.environ.get("HOLDOVER_DEBUG"):
             traceback.print_exc(file=sys.stderr)
     return 0
 

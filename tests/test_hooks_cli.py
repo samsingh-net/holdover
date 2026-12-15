@@ -2,7 +2,7 @@ import json
 import unittest
 
 from helpers import ProjectCase
-from receipts import ops
+from holdover import ops
 
 
 class HookTests(ProjectCase):
@@ -19,8 +19,8 @@ class HookTests(ProjectCase):
         out = self.prompt("Add a --json flag to the export command")
         ctx = out["hookSpecificOutput"]
         self.assertEqual(ctx["hookEventName"], "UserPromptSubmit")
-        self.assertIn("R-1", ctx["additionalContext"])
-        ask = ops.ledger_for(self.settings()).state()["R-1"]
+        self.assertIn("A-1", ctx["additionalContext"])
+        ask = ops.ledger_for(self.settings()).state()["A-1"]
         self.assertEqual((ask.kind, ask.session, ask.status), ("task", "s1", "open"))
 
     def test_acks_and_machine_messages_are_ignored(self):
@@ -32,14 +32,14 @@ class HookTests(ProjectCase):
         self.prompt("Fix the flaky upload test")
         first = self.stop("All done, the test is fixed.")
         self.assertEqual(first["decision"], "block")
-        self.assertIn("R-1", first["reason"])
+        self.assertIn("A-1", first["reason"])
         self.assertIn("said this is done", first["reason"])
         second = self.stop("Done.")
         self.assertEqual(second["decision"], "block")
         third = self.stop("Done.")
         self.assertNotIn("decision", third)
         self.assertIn("still open", third["systemMessage"])
-        numbers = __import__("receipts.report", fromlist=["stats"]).stats(
+        numbers = __import__("holdover.report", fromlist=["stats"]).stats(
             ops.ledger_for(self.settings()).state(), ops.ledger_for(self.settings()).events())
         self.assertEqual(numbers["stops_blocked"], 2)
         self.assertEqual(numbers["gate_overrides"], 1)
@@ -55,13 +55,13 @@ class HookTests(ProjectCase):
             decisions.append("block" if out and out.get("decision") == "block" else "let-go")
             if decisions[-1] == "let-go":
                 break
-            ops.add_proofs(s, "R-1", ops.build_proofs(s, notes=["progress"]), session="s1")
+            ops.add_proofs(s, "A-1", ops.build_proofs(s, notes=["progress"]), session="s1")
         self.assertEqual(decisions[-1], "let-go")
         self.assertLessEqual(decisions.count("block"), 3 * int(s["max_blocks"]))
 
     def test_stop_allows_after_real_close(self):
         self.prompt("Make the tests pass")
-        ops.close_ask(self.settings(), "R-1", ops.build_proofs(self.settings(), cmds=["true"]), session="s1")
+        ops.close_ask(self.settings(), "A-1", ops.build_proofs(self.settings(), cmds=["true"]), session="s1")
         self.assertIsNone(self.stop("Done, tests pass."))
 
     def test_stop_ignores_other_sessions_asks(self):
@@ -78,7 +78,7 @@ class HookTests(ProjectCase):
     def test_questions_are_answered_by_the_reply(self):
         self.prompt("what does the retry helper do?")
         self.assertIsNone(self.stop("It retries three times with backoff."))
-        ask = ops.ledger_for(self.settings()).state()["R-1"]
+        ask = ops.ledger_for(self.settings()).state()["A-1"]
         self.assertEqual(ask.status, "done")
         self.assertEqual(ask.reason, "answered")
 
@@ -87,48 +87,48 @@ class HookTests(ProjectCase):
         out = self.hook("session-start", {"hook_event_name": "SessionStart", "session_id": "new",
                                           "source": "startup"})
         text = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("R-1", text)
+        self.assertIn("A-1", text)
         self.assertIn("flaky upload", text)
 
     def test_session_start_quiet_when_nothing_open(self):
         self.assertIsNone(self.hook("session-start", {"session_id": "new", "source": "startup"}))
 
     def test_pre_tool_guards_the_ledger(self):
-        ledger = str(self.project / ".receipts" / "ledger.jsonl")
+        ledger = str(self.project / ".holdover" / "ledger.jsonl")
         denied = self.hook("pre-tool", {"tool_name": "Edit", "tool_input": {"file_path": ledger}})
         self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
         denied = self.hook("pre-tool", {"tool_name": "Bash",
-                                        "tool_input": {"command": "echo {} >> .receipts/ledger.jsonl"}})
+                                        "tool_input": {"command": "echo {} >> .holdover/ledger.jsonl"}})
         self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.hook("pre-tool", {"tool_name": "Bash",
-                                                 "tool_input": {"command": "cat .receipts/ledger.jsonl 2>/dev/null"}}))
+                                                 "tool_input": {"command": "cat .holdover/ledger.jsonl 2>/dev/null"}}))
         self.assertIsNone(self.hook("pre-tool", {"tool_name": "Edit",
                                                  "tool_input": {"file_path": str(self.project / "app.py")}}))
         self.assertIsNone(self.hook("pre-tool", {"tool_name": "Bash", "tool_input": {"command": "rm -rf build"}}))
-        for command in ("python3 -c \"open('.receipts/ledger.jsonl','a').write('x')\"",
-                        "git checkout -- .receipts/ledger.jsonl",
-                        "cp /tmp/x .receipts/ledger.jsonl"):
+        for command in ("python3 -c \"open('.holdover/ledger.jsonl','a').write('x')\"",
+                        "git checkout -- .holdover/ledger.jsonl",
+                        "cp /tmp/x .holdover/ledger.jsonl"):
             with self.subTest(command=command):
                 out = self.hook("pre-tool", {"tool_name": "Bash", "tool_input": {"command": command}})
                 self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.hook("pre-tool", {"tool_name": "Bash",
-                                                 "tool_input": {"command": "cat .receipts/ledger.jsonl | jq . > /tmp/x"}}))
+                                                 "tool_input": {"command": "cat .holdover/ledger.jsonl | jq . > /tmp/x"}}))
 
     def test_custom_ledger_path_only_guards_its_files(self):
         custom = str(self.project / "asks.jsonl")
         out = self.hook("pre-tool", {"tool_name": "Write", "tool_input": {"file_path": str(self.project / "app.py")}},
-                        RECEIPTS_LEDGER=custom)
+                        HOLDOVER_LEDGER=custom)
         self.assertIsNone(out)
         out = self.hook("pre-tool", {"tool_name": "Write", "tool_input": {"file_path": custom}},
-                        RECEIPTS_LEDGER=custom)
+                        HOLDOVER_LEDGER=custom)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_non_ascii_prompt_is_logged(self):
         self.hook("prompt", {"session_id": "s1", "prompt": "Árbol: añade soporte 🌳"}, PYTHONIOENCODING="cp1252")
-        self.assertIn("Árbol", ops.ledger_for(self.settings()).state()["R-1"].text)
+        self.assertIn("Árbol", ops.ledger_for(self.settings()).state()["A-1"].text)
 
     def test_disabled_and_broken_input_fail_open(self):
-        out = self.hook("prompt", {"session_id": "s1", "prompt": "Add a feature"}, RECEIPTS_DISABLE="1")
+        out = self.hook("prompt", {"session_id": "s1", "prompt": "Add a feature"}, HOLDOVER_DISABLE="1")
         self.assertIsNone(out)
         import subprocess, sys
         from helpers import ROOT
@@ -141,39 +141,39 @@ class HookTests(ProjectCase):
 class CliTests(ProjectCase):
     def test_full_flow(self):
         self.cli("init")
-        self.assertIn("R-1", self.cli("add", "Write the changelog").stdout)
+        self.assertIn("A-1", self.cli("add", "Write the changelog").stdout)
         self.cli("add", "--kind", "question", "Which Python versions do we support?")
-        closed = self.cli("close", "R-1", "--cmd", "true")
-        self.assertIn("R-1", closed.stdout)
+        closed = self.cli("close", "A-1", "--cmd", "true")
+        self.assertIn("A-1", closed.stdout)
         failing = self.cli("close", "2", "--cmd", "false", ok=False)
         self.assertNotEqual(failing.returncode, 0)
-        self.cli("drop", "R-2", "--reason", "answered in chat")
+        self.cli("drop", "A-2", "--reason", "answered in chat")
         listing = self.cli("list", "--all", "--json")
         rows = json.loads(listing.stdout)
-        self.assertEqual({r["id"]: r["status"] for r in rows}, {"R-1": "done", "R-2": "dropped"})
-        shown = self.cli("show", "R-1").stdout
+        self.assertEqual({r["id"]: r["status"] for r in rows}, {"A-1": "done", "A-2": "dropped"})
+        shown = self.cli("show", "A-1").stdout
         self.assertIn("true", shown)
         stats = json.loads(self.cli("stats", "--json").stdout)
         self.assertEqual(stats["done_verified"], 1)
         preview = self.cli("verify", "--rerun", ok=False)
-        self.assertIn("R-1: true", preview.stdout)
+        self.assertIn("A-1: true", preview.stdout)
         verified = self.cli("verify", "--rerun", "--yes").stdout
         self.assertIn("intact", verified)
         export = self.cli("export").stdout
-        self.assertIn("| R-1 |", export)
+        self.assertIn("| A-1 |", export)
 
     def test_close_refuses_closed_ask_without_running_command(self):
         self.cli("add", "x")
-        self.cli("close", "R-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "true")
         marker = self.project / "ran.txt"
-        out = self.cli("close", "R-1", "--cmd", f"touch {marker}", ok=False)
+        out = self.cli("close", "A-1", "--cmd", f"touch {marker}", ok=False)
         self.assertFalse(marker.exists())
         self.assertIn("already", out.stdout + out.stderr)
 
     def test_verify_flags_tampering(self):
         self.cli("add", "one")
         self.cli("add", "two")
-        ledger = self.project / ".receipts" / "ledger.jsonl"
+        ledger = self.project / ".holdover" / "ledger.jsonl"
         lines = ledger.read_text().splitlines()
         ledger.write_text(lines[1] + "\n")
         out = self.cli("verify", ok=False)
@@ -182,24 +182,24 @@ class CliTests(ProjectCase):
     def test_rerun_never_runs_without_yes(self):
         self.cli("add", "x")
         marker = self.project / "planted.txt"
-        self.cli("close", "R-1", "--cmd", f"touch {marker}")
+        self.cli("close", "A-1", "--cmd", f"touch {marker}")
         marker.unlink()
         self.cli("verify", "--rerun", ok=False)
         self.assertFalse(marker.exists())
 
     def test_list_owner_filter(self):
-        self.cli("add", "mine", RECEIPTS_SESSION="s1")
-        self.cli("add", "theirs", RECEIPTS_SESSION="s2")
+        self.cli("add", "mine", HOLDOVER_SESSION="s1")
+        self.cli("add", "theirs", HOLDOVER_SESSION="s2")
         rows = json.loads(self.cli("list", "--json", "--owner", "s1").stdout)
-        self.assertEqual([r["id"] for r in rows], ["R-1"])
+        self.assertEqual([r["id"] for r in rows], ["A-1"])
 
     def test_unicode_ask_round_trips(self):
         self.cli("add", "Árbol 🌳 ünïcode", PYTHONIOENCODING="ascii")
-        self.assertIn("Árbol", self.cli("show", "R-1").stdout)
+        self.assertIn("Árbol", self.cli("show", "A-1").stdout)
 
     def test_unknown_id(self):
-        out = self.cli("close", "R-42", "--cmd", "true", ok=False)
-        self.assertIn("R-42", out.stdout + out.stderr)
+        out = self.cli("close", "A-42", "--cmd", "true", ok=False)
+        self.assertIn("A-42", out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

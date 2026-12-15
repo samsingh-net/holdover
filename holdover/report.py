@@ -116,7 +116,7 @@ def session_start_context(state: dict, limit: int, cli: str, session: str | None
     active.sort(key=lambda a: a.opened_at)
     mine = [a for a in active if a.belongs_to(session)]
     others = [a for a in active if not a.belongs_to(session)]
-    lines = ["Receipts: these asks are still open in this project's ledger."]
+    lines = ["Holdover: these asks are still open in this project's ledger."]
     if source == "compact" and mine:
         lines.append("Asks from this session (still yours to finish or close):")
         lines += [f"- {ask_line(a, 110)}" for a in mine[:limit]]
@@ -137,10 +137,10 @@ def session_start_context(state: dict, limit: int, cli: str, session: str | None
 
 def prompt_context(ask: Ask, cli: str) -> str:
     if ask.kind == "question":
-        return (f"Receipts logged this message as {ask.id} (a question). It closes itself when you answer. "
+        return (f"Holdover logged this message as {ask.id} (a question). It closes itself when you answer. "
                 f"If the answer needs work done first, run `{cli} retype {ask.id} task`.")
     return (
-        f"Receipts logged this message as ask {ask.id}. Before you finish, close it with proof Receipts can check: "
+        f"Holdover logged this message as ask {ask.id}. Before you finish, close it with proof Holdover can check: "
         f"`{cli} close {ask.id} --cmd \"<command that shows it works>\"` (or --file PATH, or --url URL --fetch). "
         f"If it's blocked on the person: `{cli} wait {ask.id} --reason \"...\"`. Not doing it: "
         f"`{cli} drop {ask.id} --reason \"...\"`. Several separate asks in one message: add each with "
@@ -148,8 +148,8 @@ def prompt_context(ask: Ask, cli: str) -> str:
 
 
 def stop_reason(open_asks: list, cli: str, claimed_done: bool) -> str:
-    head = ("You said this is done, but Receipts has no proof for: " if claimed_done
-            else "Receipts: these asks from this session are still open: ")
+    head = ("You said this is done, but Holdover has no proof for: " if claimed_done
+            else "Holdover: these asks from this session are still open: ")
     items = "; ".join(f"{a.id} \"{short(a.text, 70)}\"" for a in open_asks)
     return (
         f"{head}{items}. For each one, either close it with proof "

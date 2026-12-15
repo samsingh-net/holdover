@@ -14,7 +14,7 @@ Rules, in order:
 3. Machine traffic (one wrapped element, or a configured skip pattern) -> not logged.
 4. A short acknowledgement ("ok", "thanks", "go", "yes") -> not logged; those
    answer an earlier ask rather than make a new one.
-5. ``/receipts ...`` (this plugin's own command) -> not logged.
+5. ``/holdover ...`` (this plugin's own command) -> not logged.
 6. Otherwise logged. A question with no request in it is kind ``question``
    (closed automatically by the answer); everything else is kind ``task``.
 """
@@ -141,8 +141,8 @@ def classify(prompt: str, skip_patterns=None, extra_acks=None) -> Verdict:
     acks = ACKS | {_normalize(a) for a in (extra_acks or [])}
     if _normalize(text) in acks:
         return Verdict(False, reason="acknowledgement")
-    if lowered.startswith("/receipts"):
-        return Verdict(False, reason="receipts command")
+    if lowered.startswith("/holdover"):
+        return Verdict(False, reason="holdover command")
     body = collapse_pasted(text)
     kind = "question" if looks_like_question(body) else "task"
     return Verdict(True, kind=kind, reason="prompt", text=body)

@@ -1,5 +1,5 @@
 {
-  "description": "Receipts: log every ask, bring open asks back at session start, and refuse to stop until this session's asks are closed with proof.",
+  "description": "Holdover: log every ask, bring open asks back at session start, and refuse to stop until this session's asks are closed with proof.",
   "hooks": {
     "SessionStart": [
       {

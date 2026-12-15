@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from receipts import config  # noqa: E402
+from holdover import config  # noqa: E402
 
 
 class ProjectCase(unittest.TestCase):
@@ -19,7 +19,7 @@ class ProjectCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.project = Path(self._tmp.name).resolve()
         (self.project / ".git").mkdir()
-        self._env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "RECEIPTS_LEDGER", "RECEIPTS_DISABLE",
+        self._env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "HOLDOVER_LEDGER", "HOLDOVER_DISABLE",
                                                     "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_SESSION_ID")}
         for key in self._env:
             os.environ.pop(key, None)
@@ -53,7 +53,7 @@ class ProjectCase(unittest.TestCase):
         return json.loads(out) if out else None
 
     def cli(self, *args, ok=True, **env):
-        done = subprocess.run([sys.executable, str(ROOT / "bin" / "receipts"), *args], capture_output=True,
+        done = subprocess.run([sys.executable, str(ROOT / "bin" / "holdover"), *args], capture_output=True,
                               text=True, cwd=str(self.project), env=self.env(**env), timeout=60)
         if ok is not None:
             self.assertEqual(done.returncode == 0, ok, f"{args}: {done.stdout}{done.stderr}")

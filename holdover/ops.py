@@ -49,7 +49,7 @@ def close_ask(settings: Settings, ask_id: str, proofs: list, session: str | None
 
     Failed proofs are still written down (the attempt is part of the record),
     but the ask stays open. An ask closes as verified when at least one proof
-    was observed by Receipts itself; otherwise it needs ``allow_unverified``.
+    was observed by Holdover itself; otherwise it needs ``allow_unverified``.
     """
     with ledger_for(settings).transaction() as txn:
         ask = txn.get(ask_id)
@@ -67,7 +67,7 @@ def close_ask(settings: Settings, ask_id: str, proofs: list, session: str | None
         verified = any(p.get("verified") for p in good)
         if not verified:
             if not settings["allow_unverified"]:
-                raise LedgerError(f"{ask.id} needs proof Receipts can check (--cmd, --file, or --url with --fetch).")
+                raise LedgerError(f"{ask.id} needs proof Holdover can check (--cmd, --file, or --url with --fetch).")
             if not allow_unverified:
                 raise LedgerError(
                     f"{ask.id} only has cited proof (a link or a note). Re-run with --unverified "

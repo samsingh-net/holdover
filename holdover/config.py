@@ -1,10 +1,10 @@
-"""Where the ledger lives and how Receipts behaves.
+"""Where the ledger lives and how Holdover behaves.
 
 Settings come from three places, later ones winning:
 
 1. the defaults below,
-2. ``<project>/.receipts/config.json``,
-3. environment variables (``RECEIPTS_LEDGER``, ``RECEIPTS_DISABLE``).
+2. ``<project>/.holdover/config.json``,
+3. environment variables (``HOLDOVER_LEDGER``, ``HOLDOVER_DISABLE``).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-DIR_NAME = ".receipts"
+DIR_NAME = ".holdover"
 LEDGER_NAME = "ledger.jsonl"
 CONFIG_NAME = "config.json"
 
@@ -50,12 +50,12 @@ class Settings:
         return self.values[key]
 
     @property
-    def receipts_dir(self) -> Path:
+    def holdover_dir(self) -> Path:
         return self.ledger_path.parent
 
     @property
     def disabled(self) -> bool:
-        return os.environ.get("RECEIPTS_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}
+        return os.environ.get("HOLDOVER_DISABLE", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _walk_up(start: Path):
@@ -71,7 +71,7 @@ def find_project_dir(start: str | os.PathLike | None = None) -> Path:
     """Pick the project directory the ledger belongs to.
 
     ``CLAUDE_PROJECT_DIR`` wins when Claude Code sets it. Otherwise walk up from
-    ``start`` to the nearest folder that already has a ``.receipts`` directory,
+    ``start`` to the nearest folder that already has a ``.holdover`` directory,
     then to the nearest git root, and fall back to ``start`` itself.
     """
     env_dir = os.environ.get("CLAUDE_PROJECT_DIR")
@@ -89,7 +89,7 @@ def find_project_dir(start: str | os.PathLike | None = None) -> Path:
 
 def load(start: str | os.PathLike | None = None) -> Settings:
     project = find_project_dir(start)
-    override = os.environ.get("RECEIPTS_LEDGER")
+    override = os.environ.get("HOLDOVER_LEDGER")
     ledger = Path(override).expanduser().resolve() if override else project / DIR_NAME / LEDGER_NAME
     values = dict(DEFAULTS)
     cfg_file = ledger.parent / CONFIG_NAME
