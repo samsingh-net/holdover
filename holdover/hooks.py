@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import config, guard, ops, report
 from .classify import classify
-from .ledger import ACTIVE, OPEN
+from .ledger import ACTIVE, OPEN, LedgerError
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 
@@ -59,8 +59,14 @@ def on_session_start(data: dict) -> None:
     settings = config.load(data.get("cwd"))
     if settings.disabled:
         return
-    state = ops.ledger_for(settings).state()
     source = data.get("source", "startup")
+    try:
+        state = ops.ledger_for(settings).state()
+    except LedgerError as exc:
+        # Say it once at the start, or Holdover would go quiet without anyone noticing.
+        if source in ("startup", "resume"):
+            _emit({"systemMessage": f"Holdover is off in this project: {exc}"})
+        return
     stale_days = float(settings["stale_days"])
     nudge_ids = []
     if settings["nudge_stale"] and source != "compact":
@@ -161,7 +167,8 @@ def on_pre_tool(data: dict) -> None:
             _deny("HOLDOVER_TEST_CLOCK is for Holdover's own tests and demo: it stamps ledger events with a "
                   "made-up time. Run Holdover without it.")
             return
-        denied = guard.shell_writes_protected(command, names, settings.ledger_path)
+        denied = guard.shell_writes_protected(command, names, settings.ledger_path, base, paths,
+                                              hidden=tool == "PowerShell")
     else:
         denied = guard.mcp_writes_protected(tool, tool_input, base, paths, names, settings.ledger_path)
     if denied:

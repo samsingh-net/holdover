@@ -195,9 +195,9 @@ class Ledger:
     # ---- reading -------------------------------------------------------
     def read(self) -> ReadResult:
         events, raws, bad = [], [], []
+        self._check_location()  # before the exists check: a linked-away empty folder still needs saying
         if not self.path.exists():
             return ReadResult(events, raws, bad)
-        self._check_location()
         # Bad bytes read as U+FFFD; the changed text then breaks the hash chain, so verify reports it.
         with open(self.path, "r", encoding="utf-8", errors="replace", newline="") as fh:
             for number, line in enumerate(fh, start=1):
@@ -356,9 +356,12 @@ def _valid_id(value) -> bool:
     return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
 
 
+_BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
 def _session(value):
     """A session id is shown to Claude, so it must be one short line of plain characters."""
-    if isinstance(value, str) and 0 < len(value) <= 128 and re.fullmatch(r"[A-Za-z0-9_.:\-]+", value):
+    if isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() and not _BIDI.search(value):
         return value
     return None
 

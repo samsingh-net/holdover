@@ -37,10 +37,10 @@ _TOKEN_PATTERNS = [
 # Secrets in a link's query string (?sig=..., &X-Amz-Signature=..., ?key=...).
 _QUERY = re.compile(
     r"(?i)([?&](?:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|key|api_key|apikey|"
-    r"token|access_token|refresh_token|client_secret|code|session|sessionid)=)[^&#\s\"']+")
+    r"token|access_token|refresh_token|client_secret|session|sessionid)=)[^&#\s\"']+")
 
 # curl -u user:password, curl --user user:password
-_CURL_USER = re.compile(r"(?i)((?:^|\s)(?:-u|--user)\s*['\"]?)([^\s:'\"]+):([^\s'\"]+)")
+_CURL_USER = re.compile(r"(\bcurl\b[^\n|;&]*?\s(?:-u|--user)\s*['\"]?)([^\s:'\"]+):([^\s'\"]+)")
 
 # "Bearer <token>" / "Basic <base64>" in headers or curl lines.
 _BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]{12,}")

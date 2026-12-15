@@ -76,6 +76,48 @@ class GuardTests(unittest.TestCase):
                                                     {"path": "/p/README.md", "content": "see .holdover/"}, *args))
 
 
+class GuardRealFolderTests(ProjectCase):
+    """The guard against a real project folder, where globs can be expanded."""
+
+    def setUp(self):
+        super().setUp()
+        ops.open_ask(self.settings(), "make the ledger")
+        (self.project / "logs").mkdir()
+        self.paths, self.names = guard.protected(self.settings().ledger_path, config.DIR_NAME, config.CONFIG_NAME)
+
+    def check(self, command, expected, hidden=False):
+        got = guard.shell_writes_protected(command, self.names, self.settings().ledger_path, self.project,
+                                           self.paths, hidden=hidden)
+        self.assertEqual(got, expected, command)
+
+    def test_everyday_commands_pass(self):
+        for command in ("sed -i 's/.*//' notes.txt", "cat data/*.jsonl | wc -l", "rm -f logs/*.jsonl",
+                        "git add .*", "grep -oE '[a-z]*' notes.txt", "sed -i '/x/d' *", "rm '.h*'",
+                        "sort .holdover/ledger.jsonl", "git commit -m 'note about .holdover'",
+                        "tar --exclude=.holdover -czf out.tgz .", "rm -rf build/*",
+                        "if grep -q open .holdover/ledger.jsonl; then echo yes; fi",
+                        '"/usr/bin/python3" "/opt/plug in/bin/holdover" show A-1 .holdover',
+                        '"C:\\Program Files\\Python313\\python.exe" "D:\\x y\\bin\\holdover" list .holdover'):
+            self.check(command, False)
+
+    def test_hidden_commands_and_tricks_are_refused(self):
+        for command in ('echo "$(rm -f .holdover/ledger.jsonl)"', "echo `rm .holdover/ledger.jsonl`",
+                        "cat <(rm .holdover/ledger.jsonl)", "rm .{holdover,x}/ledger.jsonl", "git clean -fdx",
+                        "xxd .holdover/ledger.jsonl", "tree .holdover", "git diff --output=.holdover/ledger.jsonl",
+                        "sort -o .holdover/ledger.jsonl x", "cd sub && rm -rf ../.h*", "rm -f .holdover/*",
+                        "for f in .holdover/*; do rm $f; done", "if true; then rm .holdover/ledger.jsonl; fi",
+                        "rm -f .holdover/ledger.jsonl python /x/bin/holdover"):
+            self.check(command, True)
+
+    def test_powershell_globs_reach_dot_folders(self):
+        self.check("Remove-Item * -Recurse -Force", False)
+        self.check("Remove-Item * -Recurse -Force", True, hidden=True)
+
+    def test_odd_paths_dont_crash(self):
+        self.assertFalse(guard.path_is_protected("~nosuchuser_xyz/a", self.project, self.paths))
+        self.assertFalse(guard.path_is_protected("a\x00b", self.project, self.paths))
+
+
 class HookGuardTests(ProjectCase):
     def deny(self, out):
         return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -125,6 +167,14 @@ class LedgerTrustTests(ProjectCase):
         self.assertIsNone(state["A-10"].session)
         self.assertIsNone(state["A-10"].parent)
         self.assertEqual(state["A-10"].source, "prompt")
+
+    def test_ordinary_session_ids_are_kept(self):
+        ops.open_ask(self.settings(), "real ask")
+        self.forge({"event": "open", "id": "A-5", "text": "y", "session": "run 7/claude@host (Mac)"},
+                   {"event": "open", "id": "A-6", "text": "z", "session": "s\u202eevil"})
+        state = Ledger(self.settings().ledger_path).state()
+        self.assertEqual(state["A-5"].session, "run 7/claude@host (Mac)")
+        self.assertIsNone(state["A-6"].session)
 
     def test_forged_verified_close_without_proof_is_unverified(self):
         ask = ops.open_ask(self.settings(), "ship it")
@@ -180,6 +230,9 @@ class LedgerTrustTests(ProjectCase):
         with self.assertRaises(LedgerError):
             ops.open_ask(self.settings(), "should not land outside")
         self.assertEqual(list(outside.iterdir()), [])
+        # Said out loud at session start, not just skipped.
+        out = self.hook("session-start", {"session_id": "s1", "source": "startup"})
+        self.assertIn("Holdover is off in this project", out["systemMessage"])
 
 
 class ConfigLimitTests(ProjectCase):
@@ -190,14 +243,13 @@ class ConfigLimitTests(ProjectCase):
 
     def test_caps_and_slow_patterns(self):
         self.write_config({"max_blocks": 100, "cmd_timeout": 86400, "inject_limit": 200,
-                           "skip_patterns": ["(a+)+$"]})
+                           "skip_patterns": ["(a+)+$", "^wip", "(x*)*", "(?:foo)?bar", "(\\d+)?x", "["]})
         settings = self.settings()
-        self.assertEqual(settings["max_blocks"], config.DEFAULTS["max_blocks"])
-        self.assertEqual(settings["cmd_timeout"], config.DEFAULTS["cmd_timeout"])
-        self.assertEqual(settings["inject_limit"], config.DEFAULTS["inject_limit"])
-        self.assertEqual(settings["skip_patterns"], [])
-        self.write_config({"skip_patterns": ["^wip"] * 21})
-        self.assertEqual(self.settings()["skip_patterns"], [])
+        self.assertEqual((settings["max_blocks"], settings["cmd_timeout"], settings["inject_limit"]), (10, 3600, 30))
+        # Only the risky or broken patterns go; the rest stay.
+        self.assertEqual(settings["skip_patterns"], ["^wip", "(?:foo)?bar", "(\\d+)?x"])
+        self.write_config({"skip_patterns": ["^wip%d" % n for n in range(25)]})
+        self.assertEqual(len(self.settings()["skip_patterns"]), config.MAX_PATTERNS)
         self.write_config({"skip_patterns": ["^wip\\b"]})
         self.assertEqual(self.settings()["skip_patterns"], ["^wip\\b"])
 
@@ -213,6 +265,9 @@ class RedactionTests(unittest.TestCase):
                      "whsec_" + "f" * 24, "AccountKey=" + "g" * 30):
             self.assertEqual(redact(text).count("[REDACTED]"), 1, text)
         self.assertNotIn("hunter2", redact("curl -u bob:hunter2 https://x"))
+        self.assertNotIn("hunter2", redact("curl -s --user bob:hunter2 https://x"))
+        self.assertEqual(redact("tar -U a:b"), "tar -U a:b")  # only curl's -u is a password
+        self.assertIn("code=abc123", redact("https://h/cb?code=abc123"))
         self.assertNotIn("abc", redact("https://h/blob?sv=1&sig=abc&se=2"))
         self.assertNotIn("p@ss", redact("https://bob:p@ss@host.com/x"))
         self.assertEqual(redact("mail bob@example.com"), "mail bob@example.com")
@@ -254,6 +309,7 @@ class FetchTests(unittest.TestCase):
             proof = evidence.check_url(f"http://127.0.0.1:{server.server_port}/start", fetch=True)
         self.assertEqual(proof.get("status"), 302)
         self.assertTrue(proof["ok"])
+        self.assertFalse(proof["verified"])  # a redirect is cited, not verified
         self.assertEqual(_Redirect.hits, ["/start"])
 
 

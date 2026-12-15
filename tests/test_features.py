@@ -499,12 +499,12 @@ class ProjectsTests(ProjectCase):
 
 
 class RobustnessTests(ProjectCase):
-    def test_out_of_range_numbers_fall_back(self):
+    def test_out_of_range_numbers_are_clamped(self):
         (self.project / ".holdover").mkdir()
         (self.project / ".holdover" / "config.json").write_text(
             '{"stale_days": 1e400, "max_blocks": 0, "inject_limit": 0, "cmd_timeout": 2.5}')
         s = self.settings()
-        self.assertEqual((s["stale_days"], s["max_blocks"], s["inject_limit"], s["cmd_timeout"]), (3, 2, 15, 300))
+        self.assertEqual((s["stale_days"], s["max_blocks"], s["inject_limit"], s["cmd_timeout"]), (3, 1, 1, 2))
         self.assertIn("Nothing logged", self.cli("status").stdout)
 
     def test_fractional_stale_days_allowed(self):

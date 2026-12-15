@@ -10,7 +10,7 @@ A holdover is something left from before that still needs dealing with. That's e
 
 - **Logs every ask.** Each prompt you type becomes an ask (`A-1`, `A-2`...). Acknowledgements ("ok", "thanks", "go") and messages from tools or other sessions aren't logged.
 - **Gates "done" on proof.** When Claude tries to stop with your asks still open, the Stop hook sends it back with the list. It has three honest ways out: close the ask with proof, mark it waiting on you, or drop it with a reason.
-- **Checks the proof itself.** `--cmd` proofs are run by Holdover, not trusted: exit 0 is verified, anything else keeps the ask open and is recorded. File proofs are hashed. Links are cited, or fetched with `--fetch`.
+- **Checks the proof itself.** `--cmd` proofs are run by Holdover, not trusted: exit 0 is verified, anything else keeps the ask open and is recorded. File proofs are hashed. Links are cited, or fetched with `--fetch` (a 2xx answer is verified; a redirect is cited).
 - **Never traps a session.** After two blocks in a row (and at most six per prompt) it lets the session stop and tells you what's still open. Background work and scheduled wake-ups are never blocked.
 - **Carries asks across sessions.** A new session starts with the open asks from earlier ones in its context. Older asks don't block it; Claude picks one up only when you ask, with `holdover claim`.
 - **Answers questions.** A plain question ("what does X do?") is logged as a question and closed by the reply that answers it.
@@ -113,7 +113,7 @@ A few prompt prefixes help when the guess is wrong:
 |---|---|
 | `--cmd "pytest -q"` | Holdover runs it in the project folder and it exits 0 within `cmd_timeout`. |
 | `--file path` | The file exists; its size and SHA-256 are stored. A folder counts as cited, not verified. |
-| `--url https://...` | Only with `--fetch` and a 2xx/3xx answer. Without `--fetch` it's cited. |
+| `--url https://...` | Only with `--fetch` and a 2xx answer. A redirect, or no `--fetch`, is cited. |
 | `--note "..."` | Never. Cited only, and needs `--unverified` to close. |
 
 ## Configuration
@@ -157,7 +157,7 @@ The first time Holdover creates a project's ledger, it adds the ledger's path to
 
 ## Limits, honestly
 
-- **Tamper-evident, not tamper-proof.** The hash chain shows edited, deleted or reordered lines. It can't tell a line appended by something outside Holdover from a real one, so a close only counts as verified when the ledger also holds passing proof Holdover observed, and `verify --rerun` runs the commands again. Claude's file, shell and MCP write tools are refused when they target the ledger (a shell command that names it may only read it), and `--cmd` proofs follow the same rule. Anything with shell access can still change a file some other way. Holdover keeps an honest agent honest; it is not a security boundary.
+- **Tamper-evident, not tamper-proof.** The hash chain shows edited, deleted or reordered lines. It can't tell a line appended by something outside Holdover from a real one, so a close only counts as verified when the ledger also holds a passing proof line. A forged proof line would pass that test too, which is why `verify --rerun` runs the commands again. Claude's file, shell and MCP write tools are refused when they target the ledger, and so are shell commands that name it, or reach it through a glob, unless Holdover can see they only read it. `--cmd` proofs follow the same rule. The check reads the command text, so it can miss a write it can't see (a script that opens the file, a variable that spells the path). Anything with shell access can still change a file some other way. Holdover keeps an honest agent honest; it is not a security boundary.
 - **Ask detection is a heuristic.** It treats questions with no request in them as questions and everything else as tasks. Use `!noask`, `!ask`, `holdover retype` or `drop` when it guesses wrong.
 - **A clarifying question isn't a stop reason.** If Claude ends a turn asking you something, it's told to mark the ask `wait` first.
 - **Windows.** The tests and demo run on Windows, macOS and Linux in CI. `--cmd` proofs run in Git Bash when it's installed (the same shell as Claude's Bash tool), else in cmd.exe; `HOLDOVER_SHELL` names another bash. `bin/holdover.cmd` runs the CLI from cmd.exe or PowerShell. The hooks call `python3`; if that isn't a real Python, they fail open and Holdover does nothing.

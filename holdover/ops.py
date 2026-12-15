@@ -258,10 +258,10 @@ def refuse_guarded(settings: Settings, command: str) -> None:
     """Holdover won't run a proof command that would change its own ledger (the hook's rule, applied here too)."""
     from . import config, guard
 
-    _, names = guard.protected(settings.ledger_path, config.DIR_NAME, config.CONFIG_NAME)
+    paths, names = guard.protected(settings.ledger_path, config.DIR_NAME, config.CONFIG_NAME)
     if guard.test_clock_named(command) and not settings_test_clock():
         raise LedgerError("a proof command can't set HOLDOVER_TEST_CLOCK")
-    if guard.shell_writes_protected(command, names, settings.ledger_path):
+    if guard.shell_writes_protected(command, names, settings.ledger_path, Path(settings.project_dir), paths):
         raise LedgerError("that command names Holdover's ledger and might change it, so Holdover won't run it as "
                           "proof. Proof commands that name the ledger may only read it.")
 

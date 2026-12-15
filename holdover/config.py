@@ -55,28 +55,41 @@ _BOUNDS = {"max_blocks": (1, 10), "max_ask_chars": (50, 100_000), "cmd_timeout":
 # A config can come with a cloned repo, so its regexes are kept few, short and simple.
 MAX_PATTERNS, MAX_PATTERN_CHARS = 20, 200
 # A group with a quantifier inside, quantified again ("(a+)+"): the classic slow regex.
-_NESTED_QUANTIFIER = re.compile(r"[*+}?][^()]*\)[*+{?]")
+# A repeated group that itself repeats, like (a+)+ or (x*)*: the classic catastrophic-backtracking shape.
+_NESTED_QUANTIFIER = re.compile(r"\([^()]*[*+}][^()]*\)[*+{]")
 _FRACTIONS = {"stale_days"}
 
 
-def _ok(key: str, value) -> bool:
+def _clean(key: str, value):
+    """The value to use for ``key``, or ``_REJECT``.
+
+    Numbers outside their range are pulled to the nearest limit, and patterns that are too long or could
+    stall the regex engine are dropped one by one, so one bad entry doesn't throw out the rest.
+    """
     default = DEFAULTS[key]
     if isinstance(default, bool):
-        return isinstance(value, bool)
+        return value if isinstance(value, bool) else _REJECT
     if isinstance(default, (int, float)):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return False
-        if isinstance(value, float) and (key not in _FRACTIONS or value != value or value in (float("inf"), float("-inf"))):
-            return False
+            return _REJECT
+        if isinstance(value, float):
+            if value != value or value in (float("inf"), float("-inf")):
+                return _REJECT
+            if key not in _FRACTIONS:
+                value = int(value)
         low, high = _BOUNDS.get(key, (0, 1_000_000))
-        return low <= value <= high
+        return min(max(value, low), high)
     if isinstance(default, list):
-        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            return False
+        if not isinstance(value, list):
+            return _REJECT
+        items = [item for item in value if isinstance(item, str)]
         if key == "skip_patterns":
-            return len(value) <= MAX_PATTERNS and all(_safe_pattern(item) for item in value)
-        return len(value) <= 200 and all(len(item) <= MAX_PATTERN_CHARS for item in value)
-    return isinstance(value, type(default))
+            return [item for item in items if _safe_pattern(item)][:MAX_PATTERNS]
+        return [item for item in items if len(item) <= MAX_PATTERN_CHARS][:200]
+    return value if isinstance(value, type(default)) else _REJECT
+
+
+_REJECT = object()
 
 
 def _safe_pattern(pattern: str) -> bool:
@@ -98,8 +111,9 @@ def clean_values(loaded) -> dict:
     values = dict(DEFAULTS)
     if isinstance(loaded, dict):
         for key, value in loaded.items():
-            if key in DEFAULTS and _ok(key, value):
-                values[key] = value
+            cleaned = _clean(key, value) if key in DEFAULTS else _REJECT
+            if cleaned is not _REJECT:
+                values[key] = cleaned
     return values
 
 

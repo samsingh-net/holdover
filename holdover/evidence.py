@@ -205,8 +205,8 @@ def check_url(url: str, fetch: bool, timeout: int = 15) -> dict:
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
         proof.update(ok=False, verified=False, checked=True, error=str(exc)[:200])
         return proof
-    good = 200 <= status < 400
-    proof.update(ok=good, verified=good, checked=True, status=status)
+    # A redirect only says the page moved, not that the thing it was meant to show exists, so it's cited.
+    proof.update(ok=200 <= status < 400, verified=200 <= status < 300, checked=True, status=status)
     return proof
 
 
