@@ -168,7 +168,7 @@ def on_pre_tool(data: dict) -> None:
                   "made-up time. Run Holdover without it.")
             return
         denied = guard.shell_writes_protected(command, names, settings.ledger_path, base, paths,
-                                              hidden=tool == "PowerShell")
+                                              powershell=tool == "PowerShell")
     else:
         denied = guard.mcp_writes_protected(tool, tool_input, base, paths, names, settings.ledger_path)
     if denied:

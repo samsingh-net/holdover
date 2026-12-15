@@ -356,12 +356,12 @@ def _valid_id(value) -> bool:
     return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
 
 
-_BIDI = re.compile("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
-
-
 def _session(value):
-    """A session id is shown to Claude, so it must be one short line of plain characters."""
-    if isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable() and not _BIDI.search(value):
+    """A session id is shown to Claude, so it must be one short line of plain characters.
+
+    ``str.isprintable`` already refuses control and format characters, bidi overrides included.
+    """
+    if isinstance(value, str) and 0 < len(value) <= 128 and value.isprintable():
         return value
     return None
 

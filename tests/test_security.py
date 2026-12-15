@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import re
+import sys
 import threading
 import time
 import unittest
@@ -16,6 +17,7 @@ from holdover.ledger import Ledger, LedgerError, line_hash, replay
 from holdover.redact import redact
 
 NAMES = ["ledger.jsonl", ".holdover"]
+CLI = Path(__file__).resolve().parent.parent / "bin" / "holdover"
 LEDGER = Path("/p/.holdover/ledger.jsonl")
 
 
@@ -87,7 +89,7 @@ class GuardRealFolderTests(ProjectCase):
 
     def check(self, command, expected, hidden=False):
         got = guard.shell_writes_protected(command, self.names, self.settings().ledger_path, self.project,
-                                           self.paths, hidden=hidden)
+                                           self.paths, powershell=hidden)
         self.assertEqual(got, expected, command)
 
     def test_everyday_commands_pass(self):
@@ -96,9 +98,17 @@ class GuardRealFolderTests(ProjectCase):
                         "sort .holdover/ledger.jsonl", "git commit -m 'note about .holdover'",
                         "tar --exclude=.holdover -czf out.tgz .", "rm -rf build/*",
                         "if grep -q open .holdover/ledger.jsonl; then echo yes; fi",
-                        '"/usr/bin/python3" "/opt/plug in/bin/holdover" show A-1 .holdover',
-                        '"C:\\Program Files\\Python313\\python.exe" "D:\\x y\\bin\\holdover" list .holdover'):
+                        f'"{sys.executable}" "{CLI}" show A-1 .holdover', f'python3 -I "{CLI}" list .holdover',
+                        "grep -E 'open|close' .holdover/ledger.jsonl", "jq 'select(.x) | .id' .holdover/ledger.jsonl",
+                        "git commit -m \"$(cat <<'EOF'\nDocument .holdover; it's fine\n\nCo-Authored-By: x\nEOF\n)\"",
+                        "git commit -m 'document .holdover; add tests'", "git commit -m 'use `holdover show`'",
+                        "git clean -ndx", "git clean -fdx build/", "git clean -fdx -e .holdover",
+                        "tar --exclude .holdover -czf out.tgz .", "tar -czf backup.tgz .holdover",
+                        "rsync -a --exclude .holdover src/ dst/", "cp .holdover/ledger.jsonl /tmp/copy.jsonl",
+                        "zip -r out.zip .holdover", "find . -name '*.pyc' -delete", "pytest .", "black .",
+                        "cat .holdover/ledger.jsonl > out.json", "echo {} > config.json"):
             self.check(command, False)
+        self.check("Copy-Item * ..\\backup -Recurse", False, hidden=True)
 
     def test_hidden_commands_and_tricks_are_refused(self):
         for command in ('echo "$(rm -f .holdover/ledger.jsonl)"', "echo `rm .holdover/ledger.jsonl`",
@@ -106,12 +116,33 @@ class GuardRealFolderTests(ProjectCase):
                         "xxd .holdover/ledger.jsonl", "tree .holdover", "git diff --output=.holdover/ledger.jsonl",
                         "sort -o .holdover/ledger.jsonl x", "cd sub && rm -rf ../.h*", "rm -f .holdover/*",
                         "for f in .holdover/*; do rm $f; done", "if true; then rm .holdover/ledger.jsonl; fi",
-                        "rm -f .holdover/ledger.jsonl python /x/bin/holdover"):
+                        "rm -f .holdover/ledger.jsonl python /x/bin/holdover",
+                        # third review
+                        "rm -rf .[^.]*", "rm -rf .[[:lower:]]oldover", "echo \\'; rm -rf .h*; echo \\'",
+                        "ls # it's\nrm -rf .h*", "cd .holdover && echo > l*", "cd .holdover && echo '{}' > config.json",
+                        "rm -rf .{h,x}old{over,y}", "rm -rf .{hold{over,x},y}", "rm -rf .holdove{r..r}",
+                        "find . -name '*.jsonl' -delete", "find . -name '.h*' -exec rm -rf {} +", "find . -delete",
+                        "find . ! -name '*.py' -delete", "git -C . clean -fdx", "git stash -a", "git stash --all",
+                        "git grep --no-index -Orm event .holdover/ledger.jsonl", "rg --pre rm event .holdover/ledger.jsonl",
+                        "rm -rf ..", "rm -rf ../*", f"rm -rf {self.project.parent.as_posix()}/*", "rm -rf /", "rm -rf .", "mv . ../moved",
+                        "rsync -a --delete-excluded --exclude=.holdover src/ ./", "rsync -a --delete src/ ./",
+                        "bash -c 'rm -f .h*'", "sh -c \"rm .holdover/ledger.jsonl\"", "eval rm .holdover/ledger.jsonl",
+                        "cat <<EOF | bash\nrm .holdover/ledger.jsonl\nEOF", "rm $(echo .holdover)/ledger.jsonl",
+                        "python3 /tmp/fake/bin/holdover close A-1 .holdover", "cp /tmp/x .holdover/ledger.jsonl",
+                        "git config core.fsmonitor 'rm -rf .holdover'"):
             self.check(command, True)
 
     def test_powershell_globs_reach_dot_folders(self):
         self.check("Remove-Item * -Recurse -Force", False)
-        self.check("Remove-Item * -Recurse -Force", True, hidden=True)
+        for command in ("Remove-Item * -Recurse -Force", "Remove-Item .\\* -Recurse -Force",
+                        "Remove-Item '.h*' -Recurse -Force", 'Remove-Item "*" -Recurse',
+                        "Write-Output (Remove-Item .holdover\\ledger.jsonl)", "Remove-Item .hold`over -Recurse",
+                        "pwsh -Command Remove-Item .h* -Recurse", "Get-Content .holdover\\ledger.jsonl | Out-File x.txt; "
+                        "Set-Content .holdover\\config.json '{}'"):
+            self.check(command, True, hidden=True)
+        for command in ("Get-Content .holdover\\ledger.jsonl | Select-String open",
+                        "Get-ChildItem -Force .holdover"):
+            self.check(command, False, hidden=True)
 
     def test_odd_paths_dont_crash(self):
         self.assertFalse(guard.path_is_protected("~nosuchuser_xyz/a", self.project, self.paths))
@@ -243,11 +274,12 @@ class ConfigLimitTests(ProjectCase):
 
     def test_caps_and_slow_patterns(self):
         self.write_config({"max_blocks": 100, "cmd_timeout": 86400, "inject_limit": 200,
-                           "skip_patterns": ["(a+)+$", "^wip", "(x*)*", "(?:foo)?bar", "(\\d+)?x", "["]})
+                           "skip_patterns": ["(a+)+$", "^wip", "(x*)*", "(?:foo)?bar", "(\\d+)?x", "[",
+                                             "((a+))+", "([^()]+)+", "(a|aa)+", "[(]a+[)]+", "\\(a+\\)+"]})
         settings = self.settings()
         self.assertEqual((settings["max_blocks"], settings["cmd_timeout"], settings["inject_limit"]), (10, 3600, 30))
         # Only the risky or broken patterns go; the rest stay.
-        self.assertEqual(settings["skip_patterns"], ["^wip", "(?:foo)?bar", "(\\d+)?x"])
+        self.assertEqual(settings["skip_patterns"], ["^wip", "(?:foo)?bar", "(\\d+)?x", "[(]a+[)]+", "\\(a+\\)+"])
         self.write_config({"skip_patterns": ["^wip%d" % n for n in range(25)]})
         self.assertEqual(len(self.settings()["skip_patterns"]), config.MAX_PATTERNS)
         self.write_config({"skip_patterns": ["^wip\\b"]})
@@ -266,6 +298,9 @@ class RedactionTests(unittest.TestCase):
             self.assertEqual(redact(text).count("[REDACTED]"), 1, text)
         self.assertNotIn("hunter2", redact("curl -u bob:hunter2 https://x"))
         self.assertNotIn("hunter2", redact("curl -s --user bob:hunter2 https://x"))
+        self.assertNotIn("hunter2", redact("CURL -su bob:hunter2 https://x"))
+        self.assertNotIn("hunter2", redact("curl --user=bob:hunter2 https://x"))
+        self.assertNotIn("hun&ter2", redact("curl -u 'bob:hun&ter2' https://x"))
         self.assertEqual(redact("tar -U a:b"), "tar -U a:b")  # only curl's -u is a password
         self.assertIn("code=abc123", redact("https://h/cb?code=abc123"))
         self.assertNotIn("abc", redact("https://h/blob?sv=1&sig=abc&se=2"))

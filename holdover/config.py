@@ -54,9 +54,6 @@ _BOUNDS = {"max_blocks": (1, 10), "max_ask_chars": (50, 100_000), "cmd_timeout":
            "inject_limit": (1, 30), "stale_days": (0, 3650)}
 # A config can come with a cloned repo, so its regexes are kept few, short and simple.
 MAX_PATTERNS, MAX_PATTERN_CHARS = 20, 200
-# A group with a quantifier inside, quantified again ("(a+)+"): the classic slow regex.
-# A repeated group that itself repeats, like (a+)+ or (x*)*: the classic catastrophic-backtracking shape.
-_NESTED_QUANTIFIER = re.compile(r"\([^()]*[*+}][^()]*\)[*+{]")
 _FRACTIONS = {"stale_days"}
 
 
@@ -93,13 +90,56 @@ _REJECT = object()
 
 
 def _safe_pattern(pattern: str) -> bool:
-    if len(pattern) > MAX_PATTERN_CHARS or _NESTED_QUANTIFIER.search(pattern):
+    if len(pattern) > MAX_PATTERN_CHARS or _repeats_a_repeat(pattern):
         return False
     try:
         re.compile(pattern)
     except (re.error, RecursionError, OverflowError):
         return False
     return True
+
+
+def _repeats_a_repeat(pattern: str) -> bool:
+    """True when a repeated group holds a repeat or a choice, at any depth.
+
+    That is the shape behind catastrophic backtracking: ``(a+)+``, ``((a+))+``, ``([^()]+)+``,
+    ``(a|aa)+``. It is stricter than needed (``(foo|bar)+`` is harmless), which suits a config
+    that may have come with a cloned repo. A group repeated at most once, like ``(\\d+)?``, is fine.
+    """
+    stack = [{"repeat": False, "choice": False}]
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            i += 1
+            if i < n and pattern[i] == "^":
+                i += 1
+            if i < n and pattern[i] == "]":
+                i += 1
+            while i < n and pattern[i] != "]":
+                i += 2 if pattern[i] == "\\" else 1
+            i += 1
+            continue
+        if ch == "(":
+            stack.append({"repeat": False, "choice": False})
+            i += 2 if pattern[i + 1:i + 2] == "?" else 1
+            continue
+        if ch == ")" and len(stack) > 1:
+            inner = stack.pop()
+            following = pattern[i + 1:i + 2]
+            if following in ("*", "+", "{") and (inner["repeat"] or inner["choice"]):
+                return True
+            stack[-1]["repeat"] |= inner["repeat"] or following in ("*", "+", "{")
+            stack[-1]["choice"] |= inner["choice"]
+        elif ch in "*+{":
+            stack[-1]["repeat"] = True
+        elif ch == "|":
+            stack[-1]["choice"] = True
+        i += 1
+    return False
 
 
 def clean_values(loaded) -> dict:
