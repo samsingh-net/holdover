@@ -8,7 +8,7 @@ Kinds of proof, strongest first:
 * ``file`` - the file must exist; Holdover keeps its SHA-256 and size so a
   later ``holdover verify`` can tell whether it changed or vanished.
 * ``url``  - a link (a pull request, a deployed page). Counted as verified only
-  when fetched with ``--fetch`` and it answers 2xx/3xx; otherwise it is cited.
+  when fetched with ``--fetch`` and it answers 2xx; a redirect, or no ``--fetch``, is cited.
 * ``note`` - free text. Always cited, never verified.
 
 "Verified" means Holdover itself saw it. "Cited" means the agent says so.
@@ -40,8 +40,47 @@ def _tail(text: str) -> str:
     return joined[-TAIL_CHARS:]
 
 
-def _kill_tree(proc: subprocess.Popen) -> None:
+class _WindowsJob:
+    """A Windows job object holding the command, so a timeout stops everything it started.
+
+    ``taskkill /T`` follows parent ids, which Git Bash's children don't always keep; a job
+    holds every process the command starts. Without ctypes or on failure it does nothing,
+    and ``taskkill`` is still used.
+    """
+
+    def __init__(self, proc: subprocess.Popen):
+        self.handle = None
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+            kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+            kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel32.CreateJobObjectW(None, None)
+            if handle and kernel32.AssignProcessToJobObject(handle, int(proc._handle)):
+                self.kernel32, self.handle = kernel32, handle
+            elif handle:
+                kernel32.CloseHandle(handle)
+        except (ImportError, AttributeError, OSError, ValueError, TypeError):
+            self.handle = None
+
+    def terminate(self) -> None:
+        if self.handle:
+            self.kernel32.TerminateJobObject(self.handle, 1)
+
+    def close(self) -> None:
+        if self.handle:
+            self.kernel32.CloseHandle(self.handle)
+            self.handle = None
+
+
+def _kill_tree(proc: subprocess.Popen, job=None) -> None:
     """Stop a timed-out command and everything it started."""
+    if job is not None:
+        job.terminate()
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
@@ -101,6 +140,7 @@ def run_command(command: str, cwd: Path, timeout: int) -> dict:
     env.setdefault("PYTHONIOENCODING", "utf-8")  # so Python tools don't fail printing to a pipe on Windows
     proc = subprocess.Popen(args, shell=use_shell, cwd=str(cwd), stdout=subprocess.PIPE, env=env,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **extra)
+    job = _WindowsJob(proc) if os.name == "nt" else None
     timed_out = False
     try:
         raw, _ = proc.communicate(timeout=timeout)
@@ -108,11 +148,14 @@ def run_command(command: str, cwd: Path, timeout: int) -> dict:
     except subprocess.TimeoutExpired:
         timed_out = True
         code = None
-        _kill_tree(proc)
+        _kill_tree(proc, job)
         try:
             raw, _ = proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:  # a grandchild still holds the pipe
             raw = b""
+    finally:
+        if job is not None:
+            job.close()
     output = (raw or b"").decode("utf-8", errors="replace")
     seconds = round(time.monotonic() - started, 2)
     return {

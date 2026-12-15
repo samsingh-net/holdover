@@ -67,12 +67,14 @@ class GuardTests(unittest.TestCase):
             self.assertTrue(guard.path_is_protected(target, base, paths), target)
 
     def test_mcp_writes(self):
-        paths, names = guard.protected(LEDGER, config.DIR_NAME, config.CONFIG_NAME)
-        args = (Path("/p"), paths, names, LEDGER)
-        self.assertTrue(guard.mcp_writes_protected("mcp__fs__write_file", {"path": "/p/.holdover/ledger.jsonl"}, *args))
+        root = Path(os.path.abspath("/p"))  # D:\\p on Windows, where /p/... would mean drive P:
+        ledger = root / ".holdover" / "ledger.jsonl"
+        paths, names = guard.protected(ledger, config.DIR_NAME, config.CONFIG_NAME)
+        args = (root, paths, names, ledger)
+        self.assertTrue(guard.mcp_writes_protected("mcp__fs__write_file", {"path": str(ledger)}, *args))
         self.assertTrue(guard.mcp_writes_protected("mcp__fs__move_file",
                                                    {"source": ".holdover/ledger.jsonl", "destination": "x"}, *args))
-        self.assertFalse(guard.mcp_writes_protected("mcp__fs__read_file", {"path": "/p/.holdover/ledger.jsonl"}, *args))
+        self.assertFalse(guard.mcp_writes_protected("mcp__fs__read_file", {"path": str(ledger)}, *args))
         # Text that only talks about the ledger isn't a path.
         self.assertFalse(guard.mcp_writes_protected("mcp__fs__write_file",
                                                     {"path": "/p/README.md", "content": "see .holdover/"}, *args))
@@ -453,8 +455,8 @@ class FetchTests(unittest.TestCase):
     def test_redirect_is_not_followed(self):
         server = http.server.HTTPServer(("127.0.0.1", 0), _Redirect)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)  # cleanups run last-first: stop serving, then close
         self.addCleanup(server.shutdown)
-        self.addCleanup(server.server_close)
         _Redirect.hits = []
         with mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
             proof = evidence.check_url(f"http://127.0.0.1:{server.server_port}/start", fetch=True)
