@@ -70,43 +70,42 @@ class ChecklistTests(ProjectCase):
         super().setUp()
         self.s = self.settings()
         self.ask = ops.open_ask(self.s, "Build the report")
-        (self.project / "make.sh").write_text("test -f out.txt\n")
-
+        
     def expect(self, *args):
         return self.cli("expect", "A-1", *args)
 
     def test_close_held_to_every_item(self):
-        self.expect("--cmd", "test -f out.txt", "--file", "out.txt")
+        self.expect("--cmd", "ht exists out.txt", "--file", "out.txt")
         # Cited proof can't satisfy a checklist, even with --unverified.
         done = self.cli("close", "A-1", "--note", "trust me", "--unverified", ok=False)
         self.assertIn("checklist still needs", done.stderr)
         # A different passing command doesn't meet the cmd item.
-        done = self.cli("close", "A-1", "--cmd", "true", ok=False)
-        self.assertIn("cmd: test -f out.txt", done.stderr)
+        done = self.cli("close", "A-1", "--cmd", "ht ok", ok=False)
+        self.assertIn("cmd: ht exists out.txt", done.stderr)
         (self.project / "out.txt").write_text("ok")
         # Meeting only one item still isn't enough.
         done = self.cli("close", "A-1", "--file", "out.txt", ok=False)
-        self.assertIn("cmd: test -f out.txt", done.stderr)
-        self.cli("close", "A-1", "--cmd", "test -f out.txt")
+        self.assertIn("cmd: ht exists out.txt", done.stderr)
+        self.cli("close", "A-1", "--cmd", "ht exists out.txt")
         ask = ops.ledger_for(self.s).state()["A-1"]
         self.assertEqual((ask.status, ask.verified), ("done", True))
 
     def test_newer_failure_beats_older_pass(self):
-        self.expect("--cmd", "test -f out.txt")
+        self.expect("--cmd", "ht exists out.txt")
         (self.project / "out.txt").write_text("ok")
-        self.cli("evidence", "A-1", "--cmd", "test -f out.txt")
+        self.cli("evidence", "A-1", "--cmd", "ht exists out.txt")
         (self.project / "out.txt").unlink()
-        self.cli("evidence", "A-1", "--cmd", "test -f out.txt", ok=None)
+        self.cli("evidence", "A-1", "--cmd", "ht exists out.txt", ok=None)
         done = self.cli("close", "A-1", ok=False)
         self.assertIn("latest check failed", done.stderr)
 
     def test_trailing_space_still_matches(self):
-        self.expect("--cmd", "true ")
-        self.cli("close", "A-1", "--cmd", "true")
+        self.expect("--cmd", "ht ok ")
+        self.cli("close", "A-1", "--cmd", "ht ok")
 
     def test_redacted_lookalikes_do_not_meet_each_other(self):
         self.expect("--cmd", "deploy --token sk-ant-aaaaaaaaaaaaaaaaaaaaaaaaaaaa1")
-        done = self.cli("close", "A-1", "--cmd", "deploy --token sk-ant-bbbbbbbbbbbbbbbbbbbbbbbbbbbb2 || true",
+        done = self.cli("close", "A-1", "--cmd", "deploy --token sk-ant-bbbbbbbbbbbbbbbbbbbbbbbbbbbb2 || ht ok",
                         ok=False)
         self.assertIn("checklist still needs", done.stderr)
 
@@ -125,8 +124,8 @@ class ChecklistTests(ProjectCase):
         self.assertIn("checklist", done.stderr)
 
     def test_failed_item_keeps_it_open(self):
-        self.expect("--cmd", "test -f out.txt")
-        done = self.cli("close", "A-1", "--cmd", "test -f out.txt", ok=False)
+        self.expect("--cmd", "ht exists out.txt")
+        done = self.cli("close", "A-1", "--cmd", "ht exists out.txt", ok=False)
         self.assertIn("exited 1", done.stderr)
         self.assertEqual(ops.ledger_for(self.s).state()["A-1"].status, "open")
 
@@ -137,11 +136,11 @@ class ChecklistTests(ProjectCase):
 
     def test_replace_needs_reason_and_is_recorded(self):
         self.expect("--cmd", "pytest -q")
-        done = self.cli("expect", "A-1", "--replace", "--cmd", "true", ok=False)
+        done = self.cli("expect", "A-1", "--replace", "--cmd", "ht ok", ok=False)
         self.assertIn("needs --reason", done.stderr)
-        self.cli("expect", "A-1", "--replace", "--reason", "the person dropped the tests", "--cmd", "true")
+        self.cli("expect", "A-1", "--replace", "--reason", "the person dropped the tests", "--cmd", "ht ok")
         ask = ops.ledger_for(self.s).state()["A-1"]
-        self.assertEqual([c["command"] for c in ask.expects], ["true"])
+        self.assertEqual([c["command"] for c in ask.expects], ["ht ok"])
         events = [e for e in ops.ledger_for(self.s).events() if e.get("event") == "expect"]
         self.assertEqual(events[-1]["reason"], "the person dropped the tests")
         self.assertIn("checklist replaced", self.cli("show", "A-1").stdout)
@@ -155,14 +154,14 @@ class ChecklistTests(ProjectCase):
 
     def test_expect_refuses_closed_asks_and_questions(self):
         ops.open_ask(self.s, "what is x?", kind="question")
-        self.cli("expect", "A-2", "--cmd", "true", ok=False)
-        self.cli("close", "A-1", "--cmd", "true")
-        self.cli("expect", "A-1", "--cmd", "true", ok=False)
+        self.cli("expect", "A-2", "--cmd", "ht ok", ok=False)
+        self.cli("close", "A-1", "--cmd", "ht ok")
+        self.cli("expect", "A-1", "--cmd", "ht ok", ok=False)
         self.cli("expect", "A-1", ok=False)
 
     def test_expect_never_runs_the_command(self):
         marker = self.project / "ran.txt"
-        self.expect("--cmd", f"touch {marker}")
+        self.expect("--cmd", f'ht touch "{marker}"')
         self.assertFalse(marker.exists())
 
     def test_show_and_status_print_checklist(self):
@@ -191,20 +190,20 @@ class ReopenTests(ProjectCase):
     def test_old_proof_does_not_close_a_reopened_ask(self):
         s = self.settings()
         ops.open_ask(s, "Fix it")
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "ht ok")
         self.cli("reopen", "A-1", "--reason", "still broken")
         done = self.cli("close", "A-1", ok=False)
         self.assertIn("no proof yet", done.stderr)
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "ht ok")
 
     def test_reopen_with_checklist_needs_fresh_pass(self):
         s = self.settings()
         ops.open_ask(s, "Fix it")
-        self.cli("expect", "A-1", "--cmd", "true")
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("expect", "A-1", "--cmd", "ht ok")
+        self.cli("close", "A-1", "--cmd", "ht ok")
         self.cli("reopen", "A-1", "--reason", "regressed")
         self.cli("close", "A-1", "--note", "same as before", "--unverified", ok=False)
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "ht ok")
 
     def test_verify_checks_only_current_proof(self):
         s = self.settings()
@@ -213,7 +212,7 @@ class ReopenTests(ProjectCase):
         self.cli("close", "A-1", "--file", "gone.txt")
         self.cli("reopen", "A-1", "--reason", "redo")
         (self.project / "gone.txt").unlink()
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "ht ok")
         self.assertIn("still hold", self.cli("verify").stdout)
 
 
@@ -221,13 +220,13 @@ class NewestProofTests(ProjectCase):
     def test_pass_then_fail_without_checklist_stays_open(self):
         ops.open_ask(self.settings(), "Make out.txt")
         (self.project / "out.txt").write_text("ok")
-        self.cli("evidence", "A-1", "--cmd", "test -f out.txt")
+        self.cli("evidence", "A-1", "--cmd", "ht exists out.txt")
         (self.project / "out.txt").unlink()
-        self.cli("evidence", "A-1", "--cmd", "test -f out.txt", ok=None)
+        self.cli("evidence", "A-1", "--cmd", "ht exists out.txt", ok=None)
         done = self.cli("close", "A-1", "--note", "it worked earlier", "--unverified", ok=False)
         self.assertIn("latest check failed", done.stderr)
         (self.project / "out.txt").write_text("ok")
-        self.cli("close", "A-1", "--cmd", "test -f out.txt")
+        self.cli("close", "A-1", "--cmd", "ht exists out.txt")
 
 
 class TamperTests(ProjectCase):
@@ -245,7 +244,7 @@ class TamperTests(ProjectCase):
 
     def test_rerun_preview_reports_a_broken_chain_first(self):
         ops.open_ask(self.settings(), "x")
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "ht ok")
         ledger = self.project / ".holdover" / "ledger.jsonl"
         lines = ledger.read_text().splitlines()
         lines[0] = lines[0].replace('"x"', '"y"')
@@ -255,7 +254,7 @@ class TamperTests(ProjectCase):
 
     def test_control_characters_are_shown_escaped(self):
         ops.open_ask(self.settings(), "x")
-        self.cli("close", "A-1", "--cmd", "rm -rf ~/x #\rtrue")
+        self.cli("close", "A-1", "--cmd", "ht ok \rspoofed")
         self.assertNotIn("\r", self.cli("show", "A-1").stdout)
         self.assertIn("\\r", self.cli("verify", "--rerun", ok=None).stdout + self.cli("show", "A-1").stdout)
 
@@ -370,10 +369,10 @@ class DigestTests(ProjectCase):
         s = self.settings()
         with PinnedClock("2026-11-01T10:00:00Z"):
             ops.open_ask(s, "Ancient ask")
-            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]))
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["ht ok"]))
         with PinnedClock("2026-12-10T10:00:00Z"):
             ops.open_ask(s, "Proved ask")
-            ops.close_ask(s, "A-2", ops.build_proofs(s, cmds=["true"]))
+            ops.close_ask(s, "A-2", ops.build_proofs(s, cmds=["ht ok"]))
             ops.open_ask(s, "Cited ask")
             ops.close_ask(s, "A-3", ops.build_proofs(s, notes=["did it"]), allow_unverified=True)
             ops.open_ask(s, "Dropped ask")
@@ -383,7 +382,7 @@ class DigestTests(ProjectCase):
             ops.answer_question(s, "A-6", "it is a thing")
         out = self.cli("digest", "--since", "7d", HOLDOVER_NOW="2026-12-12T10:00:00Z").stdout
         self.assertIn("4 asked, 2 done (50% with proof), 1 dropped, 1 open", out)
-        self.assertIn("**A-2** Proved ask (`true` passed)", out)
+        self.assertIn("**A-2** Proved ask (`ht ok` passed)", out)
         self.assertIn("## Done without verified proof", out)
         self.assertIn("**A-4** Dropped ask (not needed)", out)
         self.assertIn("Questions answered: 1", out)
@@ -487,7 +486,10 @@ class ProjectsTests(ProjectCase):
         (real / "ledger.jsonl").write_text("")
         link = self.project / "linked" / ".holdover"
         link.mkdir(parents=True)
-        (link / "ledger.jsonl").symlink_to(real / "ledger.jsonl")
+        try:
+            (link / "ledger.jsonl").symlink_to(real / "ledger.jsonl")
+        except (OSError, NotImplementedError):
+            self.skipTest("this system can't make symlinks (Windows without Developer Mode)")
         self.assertEqual([str(p) for _, p in registry.scan(self.project)], [str(self.project / "real")])
 
 

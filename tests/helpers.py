@@ -1,5 +1,6 @@
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,19 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from holdover import config  # noqa: E402
+
+
+def install_ht(folder: Path) -> Path:
+    """Put an ``ht`` launcher for tests/cmdtool.py in ``folder`` and return the folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    tool = ROOT / "tests" / "cmdtool.py"
+    if os.name == "nt":
+        (folder / "ht.cmd").write_bytes(f'@"{sys.executable}" "{tool}" %*\r\n'.encode("utf-8"))
+    else:
+        shim = folder / "ht"
+        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tool}" "$@"\n', encoding="utf-8")
+        shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return folder
 
 
 class ProjectCase(unittest.TestCase):
@@ -31,8 +45,13 @@ class ProjectCase(unittest.TestCase):
         os.environ["HOLDOVER_HOME"] = str(self.home)
         # Tests pin the clock with HOLDOVER_NOW; this lets the pin stamp new events too.
         os.environ["HOLDOVER_TEST_CLOCK"] = "1"
+        # Proof commands call ``ht`` (tests/cmdtool.py) so they run the same in sh and cmd.exe.
+        self._path = os.environ.get("PATH", "")
+        shims = install_ht(Path(self._tmp.name) / "_bin")
+        os.environ["PATH"] = str(shims) + os.pathsep + self._path
 
     def tearDown(self):
+        os.environ["PATH"] = self._path
         for key, value in self._env.items():
             if value is None:
                 os.environ.pop(key, None)

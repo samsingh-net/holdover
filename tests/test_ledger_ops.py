@@ -102,7 +102,7 @@ class RobustnessTests(ProjectCase):
             self.assertFalse(proof["ok"])
 
     def test_timeout_kills_child_processes(self):
-        proof = ev.run_command("sleep 30 & sleep 30", self.project, 1)
+        proof = ev.run_command("ht sleep 30 & ht sleep 30", self.project, 1)
         self.assertTrue(proof["timed_out"])
         self.assertLess(proof["seconds"], 10)
 
@@ -111,7 +111,7 @@ class CloseTests(ProjectCase):
     def test_passing_command_verifies(self):
         s = self.settings()
         ops.open_ask(s, "make tests pass", session="s1")
-        ask = ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]), session="s1")
+        ask = ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["ht ok"]), session="s1")
         self.assertEqual(ask.status, "done")
         self.assertTrue(ask.verified)
 
@@ -119,7 +119,7 @@ class CloseTests(ProjectCase):
         s = self.settings()
         ops.open_ask(s, "make tests pass", session="s1")
         with self.assertRaises(LedgerError) as caught:
-            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["exit 3"]), session="s1")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["ht exit 3"]), session="s1")
         self.assertIn("exit 3", str(caught.exception))
         ask = ops.ledger_for(s).state()["A-1"]
         self.assertEqual(ask.status, "open")
@@ -130,7 +130,7 @@ class CloseTests(ProjectCase):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
         with self.assertRaises(LedgerError):
-            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true", "false"]), session="s1")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["ht ok", "ht fail"]), session="s1")
 
     def test_note_needs_unverified_flag(self):
         s = self.settings()
@@ -175,16 +175,16 @@ class CloseTests(ProjectCase):
         self.assertNotIn("supersecretvalue123", json.dumps(proof))
 
     def test_command_timeout(self):
-        proof = ev.run_command("sleep 5", self.project, 1)
+        proof = ev.run_command("ht sleep 5", self.project, 1)
         self.assertTrue(proof["timed_out"])
         self.assertFalse(proof["ok"])
 
     def test_closed_ask_cannot_close_again(self):
         s = self.settings()
         ops.open_ask(s, "x", session="s1")
-        ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]), session="s1")
+        ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["ht ok"]), session="s1")
         with self.assertRaises(LedgerError):
-            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["true"]), session="s1")
+            ops.close_ask(s, "A-1", ops.build_proofs(s, cmds=["ht ok"]), session="s1")
 
 
 class TransitionTests(ProjectCase):

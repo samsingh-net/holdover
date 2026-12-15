@@ -61,7 +61,7 @@ class HookTests(ProjectCase):
 
     def test_stop_allows_after_real_close(self):
         self.prompt("Make the tests pass")
-        ops.close_ask(self.settings(), "A-1", ops.build_proofs(self.settings(), cmds=["true"]), session="s1")
+        ops.close_ask(self.settings(), "A-1", ops.build_proofs(self.settings(), cmds=["ht ok"]), session="s1")
         self.assertIsNone(self.stop("Done, tests pass."))
 
     def test_stop_ignores_other_sessions_asks(self):
@@ -143,20 +143,20 @@ class CliTests(ProjectCase):
         self.cli("init")
         self.assertIn("A-1", self.cli("add", "Write the changelog").stdout)
         self.cli("add", "--kind", "question", "Which Python versions do we support?")
-        closed = self.cli("close", "A-1", "--cmd", "true")
+        closed = self.cli("close", "A-1", "--cmd", "ht ok")
         self.assertIn("A-1", closed.stdout)
-        failing = self.cli("close", "2", "--cmd", "false", ok=False)
+        failing = self.cli("close", "2", "--cmd", "ht fail", ok=False)
         self.assertNotEqual(failing.returncode, 0)
         self.cli("drop", "A-2", "--reason", "answered in chat")
         listing = self.cli("list", "--all", "--json")
         rows = json.loads(listing.stdout)
         self.assertEqual({r["id"]: r["status"] for r in rows}, {"A-1": "done", "A-2": "dropped"})
         shown = self.cli("show", "A-1").stdout
-        self.assertIn("true", shown)
+        self.assertIn("ht ok", shown)
         stats = json.loads(self.cli("stats", "--json").stdout)
         self.assertEqual(stats["done_verified"], 1)
         preview = self.cli("verify", "--rerun", ok=False)
-        self.assertIn('A-1: "true"', preview.stdout)
+        self.assertIn('A-1: "ht ok"', preview.stdout)
         verified = self.cli("verify", "--rerun", "--yes").stdout
         self.assertIn("intact", verified)
         export = self.cli("export").stdout
@@ -164,9 +164,9 @@ class CliTests(ProjectCase):
 
     def test_close_refuses_closed_ask_without_running_command(self):
         self.cli("add", "x")
-        self.cli("close", "A-1", "--cmd", "true")
+        self.cli("close", "A-1", "--cmd", "ht ok")
         marker = self.project / "ran.txt"
-        out = self.cli("close", "A-1", "--cmd", f"touch {marker}", ok=False)
+        out = self.cli("close", "A-1", "--cmd", f'ht touch "{marker}"', ok=False)
         self.assertFalse(marker.exists())
         self.assertIn("already", out.stdout + out.stderr)
 
@@ -182,7 +182,7 @@ class CliTests(ProjectCase):
     def test_rerun_never_runs_without_yes(self):
         self.cli("add", "x")
         marker = self.project / "planted.txt"
-        self.cli("close", "A-1", "--cmd", f"touch {marker}")
+        self.cli("close", "A-1", "--cmd", f'ht touch "{marker}"')
         marker.unlink()
         self.cli("verify", "--rerun", ok=False)
         self.assertFalse(marker.exists())
@@ -198,7 +198,7 @@ class CliTests(ProjectCase):
         self.assertIn("Árbol", self.cli("show", "A-1").stdout)
 
     def test_unknown_id(self):
-        out = self.cli("close", "A-42", "--cmd", "true", ok=False)
+        out = self.cli("close", "A-42", "--cmd", "ht ok", ok=False)
         self.assertIn("A-42", out.stdout + out.stderr)
 
 
