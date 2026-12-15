@@ -132,6 +132,122 @@ class GuardRealFolderTests(ProjectCase):
                         "git config core.fsmonitor 'rm -rf .holdover'"):
             self.check(command, True)
 
+    def test_wrappers_pipes_and_folders(self):
+        """Cases from the fourth review: wrappers, pipes into writers, cd, odd quoting, and everyday commands."""
+        name = self.project.name
+        for command in (
+                'sudo git clean -fdx',
+                'timeout 60 git clean -fdx',
+                'nice -n 10 rm -rf .',
+                'env -u FOO rm -rf .',
+                'doas rm -rf .',
+                'command -p rm -rf .',
+                'time -p rm -rf .',
+                'npx rimraf .',
+                'busybox rm -rf .',
+                'git clean -fdx -enode_modules',
+                "grep -rl open . | xargs sed -i 's/open/closed/g'",
+                "sed -i 's/open/closed/g' $(grep -rl open .)",
+                "find . -name '*.jsonl' | xargs rm -f",
+                'ls -A | xargs rm -rf',
+                f'cd .. && rm -rf {name}',
+                'cd .. && rm -rf *',
+                "find . -name '*.pyc' -o -type f -delete",
+                'tar -czf backup.tgz --remove-files .holdover',
+                'zip -rm out.zip .holdover',
+                'tar --remove-files -czf /tmp/b.tgz .',
+                "git commit -m $'don\\'t'; git clean -fdx",
+                "bash <<< 'git clean -fdx'",
+                "trap 'git clean -fdx' EXIT",
+                'shopt -s dotglob; rm -rf *',
+                "git -c core.pager='rm .holdover/ledger.jsonl' log",
+                '/tmp/fake/bin/holdover close A-1 .holdover',
+                'echo .holdover | xargs rm -rf',
+                'cat <<EOF | bash\nrm .holdover/ledger.jsonl\nEOF',
+                'F=.holdover/ledger.jsonl; rm $F',
+                'for f in .holdover/*; do rm $f; done',
+                'xargs -a list.txt rm < /dev/null; rm -rf .holdover',
+                "python3 'a\x00/holdover'; rm .holdover/ledger.jsonl",
+                'git -C . clean -fdx',
+                'sudo -u root rm -rf .holdover',
+                'rsync -a --remove-source-files .holdover/ /tmp/x/',
+                "(" * 3000 + "rm -rf .holdover", "echo " + "$(" * 1200 + "rm .holdover/ledger.jsonl"):
+            self.check(command, True)
+        for command in (
+                'Get-ChildItem -Force | Remove-Item -Recurse -Force',
+                'gci -Recurse -Filter *.jsonl | Remove-Item',
+                'Get-ChildItem . -Recurse | ForEach-Object { Remove-Item $_.FullName }',
+                "powershell 'Remove-Item -Recurse .'",
+                "pwsh -NoProfile 'rm -r .'",
+                "Invoke-Expression 'Remove-Item . -Recurse'",
+                "iex 'Remove-Item . -Recurse'",
+                'Remove-Item * -Recurse',
+        ):
+            self.check(command, True, hidden=True)
+        for command in (
+                'rm -f $(cat server.pid)',
+                'rm -f "$(mktemp)"',
+                'rm $(git ls-files -o --exclude-standard src)',
+                'mv $(ls -t *.log | head -1) logs/',
+                'ls .holdover && npm test',
+                '[ -f .holdover/ledger.jsonl ] && pytest -q',
+                'cat .holdover/ledger.jsonl | python3 -m json.tool',
+                'cat .holdover/ledger.jsonl | uniq',
+                "cat .holdover/ledger.jsonl | awk '{print $1}'",
+                'cat .holdover/ledger.jsonl | sed -n 1p',
+                'tac .holdover/ledger.jsonl',
+                'wc -l .holdover/ledger.jsonl; date',
+                'while read l; do echo $l; done < .holdover/ledger.jsonl',
+                "npm test && git commit -m 'mention .holdover'",
+                "git commit -m 'ignore .holdover' && git pull --rebase",
+                "gh pr create --body 'Adds .holdover/ledger.jsonl docs'",
+                'find . -type f -exec grep -l TODO {} +',
+                'find . -type f -exec wc -l {} +',
+                "find . -name '*.pyc' -not -path './node_modules/*' -delete",
+                "find . -name __pycache__ ! -path './.venv/*' -exec rm -rf {} +",
+                'find . -type d -empty -delete',
+                'cd frontend && git clean -fdx',
+                'cd /tmp/other-repo && git clean -fdx',
+                'git -C /tmp/other clean -fdx',
+                'cd /tmp/scratch && rm -rf .',
+                '(cd /tmp/x && find . -delete)',
+                "curl -d '" + "a" * 5000 + "' https://x",
+                "python3 -c '" + "x=1;" * 1500 + "'",
+                'rm logs/ledger.jsonl',
+                'rm -rf other/.holdover-backup',
+                'tar -cf .holdover.tar src',
+                'echo $(( ((((((((1+2)))))))) ))',
+                'sort .holdover/ledger.jsonl -o /tmp/sorted.txt',
+                'export L=.holdover/ledger.jsonl',
+                'git status',
+                'git stash',
+                'npm install',
+                'grep -rn foo src',
+                'rm -rf node_modules dist .next',
+                'rm -rf ./*',
+                'diff <(ls a) <(ls b)',
+                'echo a{1,2,3}',
+                "find . -name '*.pyc' | xargs rm -f",
+                'grep -rl foo src | xargs sed -i s/foo/bar/',
+                'ls | xargs rm -rf',
+                'git clean -fd',
+                'sudo apt-get install -y jq',
+                'timeout 60 pytest -q',
+        ):
+            self.check(command, False)
+        for command in (
+                'Remove-Item logs\\* -Recurse',
+                'python -m pytest tests\\*',
+                'Get-ChildItem * | ForEach-Object { $_.Name }',
+                'gci *.* | % { $_.Name }',
+                'Remove-Item * -Recurse -Exclude .holdover',
+                'Get-ChildItem src | Remove-Item -Recurse',
+        ):
+            self.check(command, False, hidden=True)
+        started = time.monotonic()
+        self.check("rm " + "{" * 30000, False)
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_powershell_globs_reach_dot_folders(self):
         self.check("Remove-Item * -Recurse -Force", False)
         for command in ("Remove-Item * -Recurse -Force", "Remove-Item .\\* -Recurse -Force",
