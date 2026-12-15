@@ -14,15 +14,19 @@ from holdover import config  # noqa: E402
 
 
 def install_ht(folder: Path) -> Path:
-    """Put an ``ht`` launcher for tests/cmdtool.py in ``folder`` and return the folder."""
+    """Put an ``ht`` launcher for tests/cmdtool.py in ``folder`` and return the folder.
+
+    On Windows proof commands run in Git Bash when it's installed and in cmd.exe
+    otherwise, so both an ``ht`` shell script and an ``ht.cmd`` are written there.
+    """
     folder.mkdir(parents=True, exist_ok=True)
     tool = ROOT / "tests" / "cmdtool.py"
+    python = Path(sys.executable)
+    shim = folder / "ht"
+    shim.write_bytes(f'#!/bin/sh\nexec "{python.as_posix()}" "{tool.as_posix()}" "$@"\n'.encode("utf-8"))
+    shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if os.name == "nt":
-        (folder / "ht.cmd").write_bytes(f'@"{sys.executable}" "{tool}" %*\r\n'.encode("utf-8"))
-    else:
-        shim = folder / "ht"
-        shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tool}" "$@"\n', encoding="utf-8")
-        shim.chmod(shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        (folder / "ht.cmd").write_bytes(f'@"{python}" "{tool}" %*\r\n'.encode("utf-8"))
     return folder
 
 

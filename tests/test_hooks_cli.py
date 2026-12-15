@@ -1,4 +1,5 @@
 import json
+import re
 import unittest
 
 from helpers import ProjectCase
@@ -157,7 +158,10 @@ class CliTests(ProjectCase):
         self.assertEqual(stats["done_verified"], 1)
         preview = self.cli("verify", "--rerun", ok=False)
         self.assertIn('A-1: "ht ok"', preview.stdout)
-        verified = self.cli("verify", "--rerun", "--yes").stdout
+        code = re.search(r"--yes ([0-9a-f]{8})", preview.stdout).group(1)
+        wrong = self.cli("verify", "--rerun", "--yes", "00000000", ok=False)
+        self.assertIn("doesn't match", wrong.stdout)
+        verified = self.cli("verify", "--rerun", "--yes", code).stdout
         self.assertIn("intact", verified)
         export = self.cli("export").stdout
         self.assertIn("| A-1 |", export)

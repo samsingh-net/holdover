@@ -11,8 +11,9 @@ spending any model usage.
 from __future__ import annotations
 
 import json
-import shlex
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,9 @@ import textwrap
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# The proof command the demo's Claude runs: the usual Python launcher on each system.
+PY = "python" if os.name == "nt" else "python3"
+TESTS = f"{PY} -m unittest -q"
 RUN = [sys.executable, str(ROOT / "hooks" / "run.py")]
 CLI = [sys.executable, str(ROOT / "bin" / "holdover")]
 
@@ -31,7 +35,8 @@ def banner(text: str) -> None:
 def hook(project: Path, event: str, payload: dict) -> None:
     payload = {"cwd": str(project), **payload}
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_PLUGIN_ROOT": str(ROOT)}
-    done = subprocess.run(RUN + [event], input=json.dumps(payload), capture_output=True, text=True, env=env)
+    done = subprocess.run(RUN + [event], input=json.dumps(payload), capture_output=True, encoding="utf-8",
+                          errors="replace", env=env)
     out = done.stdout.strip()
     if not out:
         print(f"[{event} hook] (no output: the session carries on normally)")
@@ -52,11 +57,13 @@ def hook(project: Path, event: str, payload: dict) -> None:
             print(f"[{event} hook] {spec.get('permissionDecision')}: {spec.get('permissionDecisionReason')}")
 
 
-def cli(project: Path, session: str, *args: str) -> None:
+def cli(project: Path, session: str, *args: str) -> str:
     env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_CODE_SESSION_ID": session}
     print(f"$ holdover {shlex.join(args)}")
-    done = subprocess.run(CLI + list(args), capture_output=True, text=True, env=env, cwd=project)
+    done = subprocess.run(CLI + list(args), capture_output=True, encoding="utf-8", errors="replace", env=env,
+                          cwd=project)
     print(textwrap.indent((done.stdout + done.stderr).rstrip(), "    "))
+    return done.stdout
 
 
 def day(when: str) -> None:
@@ -95,7 +102,7 @@ def main() -> int:
         hook(project, "prompt", {"session_id": "s1", "prompt": "thanks"})
 
         banner("The request named the tests, so Claude writes that down as A-1's checklist")
-        cli(project, "s1", "expect", "A-1", "--cmd", "python3 -m unittest -q")
+        cli(project, "s1", "expect", "A-1", "--cmd", TESTS)
 
         banner("Claude says it's done without proof and tries to stop")
         hook(project, "stop", {"session_id": "s1", "last_assistant_message":
@@ -105,12 +112,12 @@ def main() -> int:
         cli(project, "s1", "close", "A-1", "--note", "fixed it", "--unverified")
 
         banner("Claude tries to close A-1 with the tests, but they still fail")
-        cli(project, "s1", "close", "A-1", "--cmd", "python3 -m unittest -q")
+        cli(project, "s1", "close", "A-1", "--cmd", TESTS)
 
         banner("Claude actually fixes the code, and the same proof now passes")
         (project / "slugify.py").write_text(
             "import re\n\ndef slugify(text):\n    return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')\n")
-        cli(project, "s1", "close", "A-1", "--cmd", "python3 -m unittest -q")
+        cli(project, "s1", "close", "A-1", "--cmd", TESTS)
 
         banner("Claude tries to edit the ledger directly")
         hook(project, "pre-tool", {"session_id": "s1", "tool_name": "Bash",
@@ -142,7 +149,10 @@ def main() -> int:
         cli(project, "s3", "digest", "--since", "14d")
         cli(project, "s3", "projects")
         cli(project, "s3", "stats")
-        cli(project, "s3", "verify", "--rerun", "--yes")
+        preview = cli(project, "s3", "verify", "--rerun")
+        code = re.search(r"--yes ([0-9a-f]{8})", preview)
+        if code:
+            cli(project, "s3", "verify", "--rerun", "--yes", code.group(1))
     return 0
 
 

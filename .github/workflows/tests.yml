@@ -28,3 +28,7 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Demo
         run: python demo/run_demo.py
+      - name: Windows launcher
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: bin\holdover.cmd --version

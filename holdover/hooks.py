@@ -17,7 +17,7 @@ import sys
 import traceback
 from pathlib import Path
 
-from . import config, ops, report
+from . import config, guard, ops, report
 from .classify import classify
 from .ledger import ACTIVE, OPEN
 
@@ -43,7 +43,7 @@ def cli_command() -> str:
     """How the agent should call the CLI from its Bash tool."""
     if os.environ.get("CLAUDE_PLUGIN_ROOT"):
         return "holdover"  # the plugin's bin/ is on the Bash tool's PATH
-    return f'python3 "{PLUGIN_ROOT / "bin" / "holdover"}"'
+    return f'"{sys.executable}" "{PLUGIN_ROOT / "bin" / "holdover"}"'
 
 
 def _emit(payload: dict) -> None:
@@ -69,8 +69,16 @@ def on_session_start(data: dict) -> None:
     text = report.session_start_context(
         state, int(settings["inject_limit"]), cli_command(), data.get("session_id"), source,
         stale_days=stale_days, nudge_ids=nudge_ids)
+    payload = _context("SessionStart", text) if text else {}
+    if settings.loosened and source in ("startup", "resume"):
+        # A config.json can arrive with a cloned repo, so say out loud when it turns protection off.
+        turned_off = " and ".join({"capture": "logging your asks", "gate": "the proof check at stop"}[k]
+                                  for k in settings.loosened)
+        payload["systemMessage"] = (f"Holdover: this project's .holdover/config.json turns off {turned_off}. "
+                                    f"If you didn't set that, check the file.")
+    if payload:
+        _emit(payload)
     if text:
-        _emit(_context("SessionStart", text))
         ops.record_nudges(settings, nudge_ids, data.get("session_id"))
 
 
@@ -126,40 +134,9 @@ def on_stop(data: dict) -> None:
     _emit({"decision": "block", "reason": report.stop_reason(still_open, cli_command(), claimed)})
 
 
-_WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-# Commands that change files wherever they point. Only checked when the command
-# names the ledger, so ordinary work is never slowed or refused.
-_SHELL_WRITES = re.compile(
-    r"(\btee\b|\bsed\b[^|;&]*\s-i|\bperl\b[^|;&]*\s-[a-z]*i|\brm\b|\bmv\b|\bcp\b|\btruncate\b|\bdd\b|"
-    r"\bln\b|\bchmod\b|\brsync\b|\binstall\b|\bgit\s+(?:checkout|restore|reset|stash|clean|rm|mv)\b|"
-    r"\bopen\([^)]*,\s*(?:mode\s*=\s*)?['\"][^'\"]*[wax+]|write_text|write_bytes|\.write\(|"
-    r"writeFile|appendFile|Set-Content|Out-File|Add-Content|Remove-Item|Clear-Content|Move-Item|Copy-Item|"
-    r"\[IO\.File\]::)", re.I)
-_HARMLESS_REDIRECTS = re.compile(r"\d*>&\d|\d*>\s*/dev/null|\d*>\s*\$null|\d*>\s*NUL\b", re.I)
-
-
-def _same_or_inside(path: Path, target: Path) -> bool:
-    a = os.path.normcase(os.path.abspath(os.path.realpath(path)))
-    b = os.path.normcase(os.path.abspath(os.path.realpath(target)))
-    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
-
-
-def _protected(settings) -> tuple[list, list]:
-    """Paths the agent may not write, and the names that flag a shell command."""
-    ledger = settings.ledger_path
-    paths = [ledger, ledger.with_suffix(".lock"), ledger.parent / config.CONFIG_NAME]
-    names = [ledger.name]
-    if ledger.parent.name == config.DIR_NAME:
-        paths = [ledger.parent]          # the whole .holdover/ folder is Holdover'
-        names.append(config.DIR_NAME)
-    return paths, names
-
-
-def _redirects_into(command: str, names: list) -> bool:
-    for match in re.finditer(r">>?\s*(['\"]?)([^\s'\";|&]+)", command):
-        if any(name.lower() in match.group(2).lower() for name in names):
-            return True
-    return False
+def _deny(reason: str) -> None:
+    _emit({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                  "permissionDecisionReason": reason}})
 
 
 def on_pre_tool(data: dict) -> None:
@@ -167,40 +144,31 @@ def on_pre_tool(data: dict) -> None:
     settings = config.load(data.get("cwd"))
     if settings.disabled:
         return
-    tool = data.get("tool_name", "")
+    tool = data.get("tool_name", "") or ""
     tool_input = data.get("tool_input") or {}
-    paths, names = _protected(settings)
+    if not isinstance(tool_input, dict):
+        return
+    paths, names = guard.protected(settings.ledger_path, config.DIR_NAME, config.CONFIG_NAME)
+    base = Path(data.get("cwd") or settings.project_dir)
     denied = False
-    if tool in _WRITE_TOOLS:
+    if tool in guard.WRITE_TOOLS:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
-        if target:
-            path = Path(target)
-            if not path.is_absolute():
-                path = Path(data.get("cwd") or settings.project_dir) / path
-            denied = any(_same_or_inside(path, p) for p in paths)
-    elif tool in {"Bash", "PowerShell"}:
-        command = _HARMLESS_REDIRECTS.sub(" ", tool_input.get("command", ""))
-        lowered = command.lower()
-        mentions = any(name.lower() in lowered for name in names) or str(settings.ledger_path).lower() in lowered
-        denied = mentions and (_redirects_into(command, names) or bool(_SHELL_WRITES.search(command)))
-        if "holdover_test_clock" in lowered:
-            _emit({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": (
-                    "HOLDOVER_TEST_CLOCK is for Holdover's own tests and demo: it stamps ledger events with a "
-                    "made-up time. Run Holdover without it."),
-            }})
+        denied = isinstance(target, str) and guard.path_is_protected(target, base, paths)
+    elif tool in guard.SHELL_TOOLS:
+        command = tool_input.get("command", "")
+        command = command if isinstance(command, str) else ""
+        if guard.test_clock_named(command):
+            _deny("HOLDOVER_TEST_CLOCK is for Holdover's own tests and demo: it stamps ledger events with a "
+                  "made-up time. Run Holdover without it.")
             return
+        denied = guard.shell_writes_protected(command, names, settings.ledger_path)
+    else:
+        denied = guard.mcp_writes_protected(tool, tool_input, base, paths, names, settings.ledger_path)
     if denied:
-        _emit({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                "Holdover keeps the ledger append-only, so it can't be edited directly. "
-                f"Use `{cli_command()}` (close, wait, drop, reopen) to change an ask, "
-                f"and `{cli_command()} show <id>` or `list --json` to read it."),
-        }})
+        _deny("Holdover keeps the ledger append-only, so it can't be changed directly, and commands that name it "
+              "may only read it. "
+              f"Use `{cli_command()}` (close, wait, drop, reopen) to change an ask, "
+              f"and `{cli_command()} show <id>` or `list --json` to read it.")
 
 
 HANDLERS = {

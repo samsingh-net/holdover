@@ -13,7 +13,7 @@ this session must be in one of three states before the session can end:
    `holdover close A-3 --cmd "pytest tests/test_login.py -q"`.
    Other proof: `--file path/to/output` (Holdover hashes it) or
    `--url <link> --fetch` (Holdover fetches it). Pick proof that would fail if
-   the work were wrong. `--cmd "true"` or a test that doesn't touch the change
+   the work were wrong. A command that always passes, or a test that doesn't touch the change,
    is not proof; the person reads the ledger.
 2. **Waiting on someone**, with what you need:
    `holdover wait A-3 --reason "need the staging URL from the person"`.

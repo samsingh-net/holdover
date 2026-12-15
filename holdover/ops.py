@@ -17,7 +17,7 @@ def _clip(text: str, limit: int) -> str:
 
 
 def ledger_for(settings: Settings) -> Ledger:
-    return Ledger(settings.ledger_path)
+    return Ledger(settings.ledger_path, None if settings.custom_ledger else settings.project_dir)
 
 
 def open_ask(settings: Settings, text: str, kind: str = "task", session: str | None = None,
@@ -49,6 +49,9 @@ def expect_ask(settings: Settings, ask_id: str, checks: list, session: str | Non
         raise LedgerError("replacing a checklist needs --reason (it loosens or changes what 'done' means)")
     if not checks and not replace:
         raise LedgerError("give at least one --cmd, --file or --url to expect")
+    for check in checks:
+        if check.get("type") == "cmd":
+            refuse_guarded(settings, check.get("command", ""))
     with ledger_for(settings).transaction() as txn:
         ask = txn.get(ask_id)
         if ask.status not in ACTIVE:
@@ -251,7 +254,27 @@ def blocks_since_prompt(events: list, session: str | None) -> int:
     return count
 
 
+def refuse_guarded(settings: Settings, command: str) -> None:
+    """Holdover won't run a proof command that would change its own ledger (the hook's rule, applied here too)."""
+    from . import config, guard
+
+    _, names = guard.protected(settings.ledger_path, config.DIR_NAME, config.CONFIG_NAME)
+    if guard.test_clock_named(command) and not settings_test_clock():
+        raise LedgerError("a proof command can't set HOLDOVER_TEST_CLOCK")
+    if guard.shell_writes_protected(command, names, settings.ledger_path):
+        raise LedgerError("that command names Holdover's ledger and might change it, so Holdover won't run it as "
+                          "proof. Proof commands that name the ledger may only read it.")
+
+
+def settings_test_clock() -> bool:
+    import os
+
+    return os.environ.get("HOLDOVER_TEST_CLOCK", "").strip() == "1"
+
+
 def build_proofs(settings: Settings, cmds=(), files=(), urls=(), notes=(), fetch=False) -> list:
+    for command in cmds:
+        refuse_guarded(settings, command)  # check them all before running any
     proofs = []
     for command in cmds:
         proofs.append(ev.run_command(command, settings.project_dir, int(settings["cmd_timeout"])))

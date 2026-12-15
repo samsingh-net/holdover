@@ -41,14 +41,15 @@ def _session(args) -> str | None:
 def _print_ask(ask, verbose: bool = False) -> None:
     print(report.ask_line(ask, 100))
     if verbose:
-        print(f"  opened {ask.opened_at} ({ask.source}{', session ' + ask.session[:8] if ask.session else ''})")
+        v = report._visible
+        print(f"  opened {v(ask.opened_at)} ({ask.source}{', session ' + ask.session[:8] if ask.session else ''})")
         if ask.parent:
             print(f"  part of {ask.parent}")
         if ask.closed_at:
-            print(f"  closed {ask.closed_at}")
+            print(f"  closed {v(ask.closed_at)}")
         if ask.reason:
-            print(f"  reason: {ask.reason}")
-        print(f"  text: {ask.text}")
+            print(f"  reason: {v(ask.reason)}")
+        print(f"  text: {v(ask.text)}")
         if ask.expects:
             print("  done when:")
             for line in checklist.lines(ask, indent="    "):
@@ -59,8 +60,8 @@ def _print_ask(ask, verbose: bool = False) -> None:
         for proof in ask.evidence:
             print(report.proof_line(proof))
             if proof.get("type") == "cmd" and proof.get("output_tail") and not proof.get("ok"):
-                for line in proof["output_tail"].splitlines()[-8:]:
-                    print(f"      | {line}")
+                for line in str(proof["output_tail"]).splitlines()[-8:]:
+                    print(f"      | {report._visible(line)}")
 
 
 def cmd_init(settings, args) -> int:
@@ -144,7 +145,7 @@ def cmd_close(settings, args) -> int:
             print(report.proof_line(proof), file=sys.stderr)
             if proof.get("type") == "cmd" and not proof.get("ok"):
                 for line in (proof.get("output_tail") or "").splitlines()[-12:]:
-                    print(f"      | {line}", file=sys.stderr)
+                    print(f"      | {report._visible(line)}", file=sys.stderr)
         raise
     label = "with proof" if ask.verified else "UNVERIFIED (cited proof only)"
     print(f"Closed {ask.id} {label}: {report.short(ask.text)}")
@@ -167,19 +168,19 @@ def cmd_evidence(settings, args) -> int:
 
 def cmd_wait(settings, args) -> int:
     ask = ops.wait_ask(settings, args.id, args.reason, session=_session(args))
-    print(f"{ask.id} is waiting: {ask.reason}")
+    print(f"{ask.id} is waiting: {report._visible(ask.reason)}")
     return 0
 
 
 def cmd_drop(settings, args) -> int:
     ask = ops.drop_ask(settings, args.id, args.reason, session=_session(args))
-    print(f"Dropped {ask.id}: {ask.reason}")
+    print(f"Dropped {ask.id}: {report._visible(ask.reason)}")
     return 0
 
 
 def cmd_reopen(settings, args) -> int:
     ask = ops.reopen_ask(settings, args.id, args.reason, session=_session(args))
-    print(f"Reopened {ask.id}: {ask.reason}")
+    print(f"Reopened {ask.id}: {report._visible(ask.reason)}")
     return 0
 
 
@@ -206,29 +207,42 @@ def cmd_stats(settings, args) -> int:
     return 0
 
 
+def _rerun_list(state) -> list:
+    return [(a.id, p.get("command", "")) for a in sorted(state.values(), key=_order) if a.status == DONE
+            for p in a.fresh if p.get("type") == "cmd" and p.get("ok")]
+
+
+def _rerun_code(commands: list) -> str:
+    """A short code for this exact list, so --yes only approves the commands you just read."""
+    return evidence.text_digest(json.dumps(commands, ensure_ascii=True))[:8]
+
+
 def cmd_verify(settings, args) -> int:
     ledger = ops.ledger_for(settings)
     problems = ledger.verify_chain()
     state = ledger.state()
-    if args.rerun and not args.yes:
+    if args.rerun:
         # The ledger is a plain file: a cloned repo could plant commands in it.
-        # Show what would run and make the person say yes. A damaged chain comes first.
+        # Nothing runs from a damaged ledger, and only the exact list you were shown runs.
         if problems:
             print(f"{len(problems)} problem(s) with the ledger itself, so nothing was re-run:")
             for problem in problems:
                 print(f"- {problem}")
             return 1
-        commands = [(a.id, p.get("command", "")) for a in sorted(state.values(), key=_order) if a.status == DONE
-                    for p in a.fresh if p.get("type") == "cmd" and p.get("ok")]
+        commands = _rerun_list(state)
         if not commands:
             print("No passing --cmd proofs to re-run.")
             return 0
-        print("--rerun would run these commands from the ledger, in the project folder:")
-        for ask_id, command in commands:
-            # Quoted, so a planted carriage return or escape code can't hide the real command.
-            print(f"  {ask_id}: {json.dumps(command, ensure_ascii=True)}")
-        print("Read them first. If they're all yours, run: holdover verify --rerun --yes")
-        return 2
+        code = _rerun_code(commands)
+        if args.yes != code:
+            if args.yes:
+                print("That code doesn't match the commands in the ledger now, so nothing was re-run.")
+            print("--rerun would run these commands from the ledger, in the project folder:")
+            for ask_id, command in commands:
+                # Quoted, so a planted carriage return or escape code can't hide the real command.
+                print(f"  {ask_id}: {json.dumps(command, ensure_ascii=True)}")
+            print(f"Read them first. If they're all yours, run: holdover verify --rerun --yes {code}")
+            return 2
     checked = 0
     for ask in sorted(state.values(), key=_order):
         if ask.status != DONE:
@@ -238,13 +252,15 @@ def cmd_verify(settings, args) -> int:
             if not proof.get("ok") or proof.get("type") in {"note", "reply"}:
                 continue
             checked += 1
-            good, why = evidence.recheck(proof, settings.project_dir, args.rerun, int(settings["cmd_timeout"]))
+            good, why = evidence.recheck(proof, settings.project_dir, args.rerun, int(settings["cmd_timeout"]),
+                                         guard_check=lambda c: ops.refuse_guarded(settings, c))
             if not good:
-                problems.append(f"{ask.id}: {why} ({proof.get('display') or proof.get('command') or proof.get('url')})")
+                label = proof.get("display") or proof.get("command") or proof.get("url")
+                problems.append(f"{ask.id}: {why} ({report.short(str(label), 80)})")
     if problems:
         print(f"{len(problems)} problem(s):")
         for problem in problems:
-            print(f"- {problem}")
+            print(f"- {report._visible(problem)}")
         return 1
     print(f"Ledger intact ({len(ledger.events())} events). {checked} proof(s) still hold.")
     return 0
@@ -463,7 +479,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("verify", help="check the hash chain and that cited proof still holds")
     p.add_argument("--rerun", action="store_true", help="list every passing --cmd proof that would be re-run")
-    p.add_argument("--yes", action="store_true", help="with --rerun: actually run them")
+    p.add_argument("--yes", metavar="CODE", default="",
+                   help="with --rerun: run them; CODE is printed by --rerun and matches only that list")
 
     sub.add_parser("export", help="Markdown table of every ask")
 

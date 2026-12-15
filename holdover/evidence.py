@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -55,11 +56,50 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         pass
 
 
+# Output kept for redaction before the tail is cut: enough for any secret near the end.
+REDACT_WINDOW = 64_000
+
+
+def windows_bash() -> str | None:
+    """Git Bash on Windows, so proof commands run in the same shell as Claude's Bash tool.
+
+    ``HOLDOVER_SHELL`` wins, then Claude Code's own ``CLAUDE_CODE_GIT_BASH_PATH``,
+    then ``bash`` on PATH, skipping the WSL launcher in System32 (that runs Linux,
+    not your Windows project). With none found, commands run in cmd.exe.
+    """
+    for key in ("HOLDOVER_SHELL", "CLAUDE_CODE_GIT_BASH_PATH"):
+        value = os.environ.get(key, "").strip().strip('"')
+        if value and os.path.isfile(value):
+            return value
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower() and "windowsapps" not in found.lower():
+        return found
+    git = shutil.which("git")
+    if git:
+        candidate = Path(git).resolve().parent.parent / "bin" / "bash.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _popen_args(command: str) -> tuple:
+    """(args, shell, name) for running ``command`` the way Claude's Bash tool would."""
+    if os.name == "nt":
+        bash = windows_bash()
+        if bash:
+            return [bash, "-c", command], False, "bash"
+        return command, True, "cmd"
+    return command, True, "sh"
+
+
 def run_command(command: str, cwd: Path, timeout: int) -> dict:
     """Run ``command`` in a shell and describe what happened."""
     started = time.monotonic()
     extra = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    proc = subprocess.Popen(command, shell=True, cwd=str(cwd), stdout=subprocess.PIPE,
+    args, use_shell, shell_name = _popen_args(command)
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")  # so Python tools don't fail printing to a pipe on Windows
+    proc = subprocess.Popen(args, shell=use_shell, cwd=str(cwd), stdout=subprocess.PIPE, env=env,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **extra)
     timed_out = False
     try:
@@ -82,11 +122,13 @@ def run_command(command: str, cwd: Path, timeout: int) -> dict:
         # redaction makes two different commands print the same.
         "command_sha256": text_digest(command.strip()),
         "cwd": str(cwd),
+        "shell": shell_name,
         "exit_code": code,
         "timed_out": timed_out,
         "seconds": seconds,
         "output_sha256": hashlib.sha256(output.encode("utf-8")).hexdigest(),
-        "output_tail": redact(_tail(output)),
+        # Redact first, then cut: a secret that straddles the cut is still masked.
+        "output_tail": _tail(redact(output[-REDACT_WINDOW:])),
         "ok": code == 0 and not timed_out,
         "verified": code == 0 and not timed_out,
     }
@@ -137,6 +179,14 @@ def _is_http_url(text: str) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
+class _KeepRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401 - urllib hook
+        return None  # urllib then raises HTTPError with the 3xx status
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_KeepRedirect)
+
+
 def check_url(url: str, fetch: bool, timeout: int = 15) -> dict:
     proof = {"type": "url", "url": redact(url), "url_sha256": text_digest(url.strip())}
     if not _is_http_url(url):
@@ -147,7 +197,8 @@ def check_url(url: str, fetch: bool, timeout: int = 15) -> dict:
         return proof
     request = urllib.request.Request(url, method="GET", headers={"User-Agent": f"holdover-verifier/{__version__}"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - http(s) only, checked above
+        # One request to the link you gave: a redirect counts as an answer but isn't followed.
+        with _NO_REDIRECTS.open(request, timeout=timeout) as response:  # noqa: S310 - http(s) only, checked above
             status = response.status
     except urllib.error.HTTPError as exc:
         status = exc.code
@@ -176,7 +227,7 @@ def make_reply(text: str) -> dict:
     }
 
 
-def recheck(proof: dict, project_dir: Path, rerun: bool, timeout: int) -> tuple[bool, str]:
+def recheck(proof: dict, project_dir: Path, rerun: bool, timeout: int, guard_check=None) -> tuple[bool, str]:
     """Re-check a stored proof. Returns (still_good, explanation)."""
     kind = proof.get("type")
     if kind == "file":
@@ -200,6 +251,11 @@ def recheck(proof: dict, project_dir: Path, rerun: bool, timeout: int) -> tuple[
             cwd = Path(project_dir)  # never run somewhere outside the project
         if not cwd.is_dir():
             cwd = Path(project_dir)
+        if guard_check is not None:
+            try:
+                guard_check(proof.get("command", ""))
+            except Exception as exc:  # noqa: BLE001 - LedgerError, kept loose to avoid an import cycle
+                return False, f"not re-run: {exc}"
         fresh = run_command(proof.get("command", ""), cwd, timeout)
         return fresh["ok"], f"rerun exit {fresh['exit_code']}"
     if kind == "url":

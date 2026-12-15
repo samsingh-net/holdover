@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -49,8 +50,12 @@ DEFAULTS = {
 
 
 # Numbers a config may hold: (lowest, highest). Fractions are allowed only where listed.
-_BOUNDS = {"max_blocks": (1, 100), "max_ask_chars": (50, 100_000), "cmd_timeout": (1, 86_400),
-           "inject_limit": (1, 200), "stale_days": (0, 3650)}
+_BOUNDS = {"max_blocks": (1, 10), "max_ask_chars": (50, 100_000), "cmd_timeout": (1, 3600),
+           "inject_limit": (1, 30), "stale_days": (0, 3650)}
+# A config can come with a cloned repo, so its regexes are kept few, short and simple.
+MAX_PATTERNS, MAX_PATTERN_CHARS = 20, 200
+# A group with a quantifier inside, quantified again ("(a+)+"): the classic slow regex.
+_NESTED_QUANTIFIER = re.compile(r"[*+}?][^()]*\)[*+{?]")
 _FRACTIONS = {"stale_days"}
 
 
@@ -66,8 +71,22 @@ def _ok(key: str, value) -> bool:
         low, high = _BOUNDS.get(key, (0, 1_000_000))
         return low <= value <= high
     if isinstance(default, list):
-        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            return False
+        if key == "skip_patterns":
+            return len(value) <= MAX_PATTERNS and all(_safe_pattern(item) for item in value)
+        return len(value) <= 200 and all(len(item) <= MAX_PATTERN_CHARS for item in value)
     return isinstance(value, type(default))
+
+
+def _safe_pattern(pattern: str) -> bool:
+    if len(pattern) > MAX_PATTERN_CHARS or _NESTED_QUANTIFIER.search(pattern):
+        return False
+    try:
+        re.compile(pattern)
+    except (re.error, RecursionError, OverflowError):
+        return False
+    return True
 
 
 def clean_values(loaded) -> dict:
@@ -89,6 +108,10 @@ class Settings:
     project_dir: Path
     ledger_path: Path
     values: dict = field(default_factory=dict)
+    # True when HOLDOVER_LEDGER points the ledger somewhere you chose yourself.
+    custom_ledger: bool = False
+    # Settings the project's config.json turned off that protect you (shown at session start).
+    loosened: list = field(default_factory=list)
 
     def __getitem__(self, key: str):
         return self.values[key]
@@ -153,4 +176,6 @@ def load(start: str | os.PathLike | None = None) -> Settings:
             # A broken config must never break the session; defaults apply.
             loaded = {}
     values = clean_values(loaded)
-    return Settings(project_dir=project, ledger_path=ledger, values=values)
+    loosened = [key for key in ("capture", "gate") if values[key] is False]
+    return Settings(project_dir=project, ledger_path=ledger, values=values, custom_ledger=bool(override),
+                    loosened=loosened)

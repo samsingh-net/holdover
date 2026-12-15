@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from . import clock
@@ -85,11 +86,23 @@ def load() -> list:
         return []
 
 
+def _replace(source, target, tries: int = 10) -> None:
+    """os.replace, retried briefly: on Windows a reader or a virus scanner can hold the file for a moment."""
+    for attempt in range(tries):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def _set_aside() -> None:
     """Keep a damaged list for the person to look at instead of writing over it."""
     path = registry_path()
     stamp = clock.stamp_now().strftime("%Y%m%d-%H%M%S")
-    os.replace(path, path.with_name(f"{REGISTRY_NAME}.bad-{stamp}"))
+    _replace(path, path.with_name(f"{REGISTRY_NAME}.bad-{stamp}"))
 
 
 def _save(entries: list) -> None:
@@ -100,7 +113,7 @@ def _save(entries: list) -> None:
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as fh:
             fh.write(payload)
-        os.replace(temp, folder / REGISTRY_NAME)
+        _replace(temp, folder / REGISTRY_NAME)
     except OSError:
         try:
             os.unlink(temp)

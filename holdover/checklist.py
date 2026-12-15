@@ -116,7 +116,9 @@ def missing(ask) -> list:
 
 
 def _one_line(text, limit: int = LABEL_CHARS) -> str:
-    flat = " ".join(str(text or "").split())
+    from .report import _visible  # report imports this module
+
+    flat = _visible(" ".join(str(text or "").split()))
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
 
 

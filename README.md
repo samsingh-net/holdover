@@ -41,7 +41,7 @@ $ holdover close A-1 --cmd 'python3 -m unittest -q'      # after the real fix
 
 ## Install
 
-Holdover needs Python 3.9+ on your `PATH` as `python3`. It has no dependencies.
+Holdover needs Python 3.9+ on your `PATH` as `python3` (the hooks call it). It has no dependencies. On Windows, check that `python3 --version` prints a version: the Microsoft Store placeholder of that name only opens the Store, and then the hooks quietly do nothing.
 
 Try it for one session without installing:
 
@@ -101,7 +101,7 @@ A few prompt prefixes help when the guess is wrong:
 | `holdover claim A-3` | Make an older ask this session's responsibility. |
 | `holdover retype A-3 task` | Switch between task and question. Task to question needs `--reason`. |
 | `holdover stats [--json]` | How often "done" came with proof. |
-| `holdover verify [--rerun [--yes]]` | Check the hash chain and that cited proof still holds. |
+| `holdover verify [--rerun [--yes CODE]]` | Check the hash chain and that cited proof still holds. `--rerun` lists the commands it would run and a code; only `--yes` with that code runs them. |
 | `holdover stale [--days N] [--json]` | Open or waiting asks with no activity for `stale_days`. |
 | `holdover digest [--since 7d] [--json]` | Markdown summary of a window: asked, done with and without proof, dropped, waiting, still open. `--since` takes `24h`, `7d`, `2w` or a date. |
 | `holdover projects [--add] [--scan FOLDER] [--prune] [--json]` | Open, waiting and stale counts for every project with a ledger on this computer. |
@@ -145,7 +145,7 @@ Environment variables: `HOLDOVER_DISABLE=1` turns every hook off; `HOLDOVER_LEDG
 
 `.holdover/ledger.jsonl` in your project: the nearest folder (up to the git root) whose `.holdover/` holds a ledger or config, else the git root. One JSON event per line: `open`, `evidence`, `expect`, `close`, `wait`, `drop`, `reopen`, `claim`, `retype`, `gate`, `nudge` (a stale reminder, which doesn't count as activity). Proof recorded before a `reopen` doesn't count toward closing the ask again, and for each command, file or link only its newest check counts. Each line stores `prev`, the SHA-256 of the line before it, so an edited or deleted line breaks the chain. Writes take a file lock, so parallel sessions are safe.
 
-The folder is **git-ignored by default** (Holdover writes `.holdover/.gitignore` once), because it holds your prompts and command output. Delete that `.gitignore` if your team wants to share the ledger; Holdover won't put it back.
+The folder is **git-ignored by default** (Holdover writes `.holdover/.gitignore` once), because it holds your prompts and command output. Delete that `.gitignore` if your team wants to share the ledger; Holdover won't put it back. (A repo you clone can't opt you out: until your computer has a ledger there, Holdover writes the `.gitignore` anyway.) On macOS and Linux the ledger is created readable by you only. Holdover refuses a `.holdover` folder or ledger that is a symbolic link or resolves outside the project, so a cloned repo can't send your prompts somewhere else.
 
 ### Across projects
 
@@ -157,16 +157,16 @@ The first time Holdover creates a project's ledger, it adds the ledger's path to
 
 ## Limits, honestly
 
-- **Tamper-evident, not tamper-proof.** The hash chain shows edits, and Claude's file and shell tools are blocked from writing the ledger, but anything with shell access can rewrite a file some other way. Holdover keeps an honest agent honest; it is not a security boundary.
+- **Tamper-evident, not tamper-proof.** The hash chain shows edited, deleted or reordered lines. It can't tell a line appended by something outside Holdover from a real one, so a close only counts as verified when the ledger also holds passing proof Holdover observed, and `verify --rerun` runs the commands again. Claude's file, shell and MCP write tools are refused when they target the ledger (a shell command that names it may only read it), and `--cmd` proofs follow the same rule. Anything with shell access can still change a file some other way. Holdover keeps an honest agent honest; it is not a security boundary.
 - **Ask detection is a heuristic.** It treats questions with no request in them as questions and everything else as tasks. Use `!noask`, `!ask`, `holdover retype` or `drop` when it guesses wrong.
 - **A clarifying question isn't a stop reason.** If Claude ends a turn asking you something, it's told to mark the ask `wait` first.
-- **Windows is untested.** The hooks call `python3`; if that isn't on your `PATH`, they fail open and Holdover does nothing. `--cmd` proofs run in your system shell.
+- **Windows.** The tests and demo run on Windows, macOS and Linux in CI. `--cmd` proofs run in Git Bash when it's installed (the same shell as Claude's Bash tool), else in cmd.exe; `HOLDOVER_SHELL` names another bash. `bin/holdover.cmd` runs the CLI from cmd.exe or PowerShell. The hooks call `python3`; if that isn't a real Python, they fail open and Holdover does nothing.
 - **Proof is only as good as the command.** `--cmd true` passes. The stats and `holdover show` make weak proof visible; they can't make it strong.
 
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests   # 124 tests, stdlib only
+python3 -m unittest discover -s tests   # 148 tests, stdlib only (CI runs them on Windows, macOS and Linux)
 python3 demo/run_demo.py                # end-to-end demo through the real hooks
 claude plugin validate .
 ```

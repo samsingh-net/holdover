@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -90,13 +91,19 @@ GITIGNORE_TEXT = (
 )
 
 
-def _ensure_gitignore(folder: Path) -> None:
-    """Keep a fresh .holdover/ folder out of git unless the person opts in."""
+def _ensure_gitignore(folder: Path, fresh_ledger: bool = False) -> None:
+    """Keep a fresh .holdover/ folder out of git unless the person opts in.
+
+    Deleting ``.holdover/.gitignore`` opts in, and Holdover remembers that with
+    ``.gitignore-set``. That memory only counts once this computer has a ledger:
+    a ``.gitignore-set`` that came with a cloned repo, before any ask was logged
+    here, doesn't stop Holdover protecting your first prompts.
+    """
     if folder.name != ".holdover":
         return
     marker = folder / ".gitignore"
     seen = folder / ".gitignore-set"
-    if marker.exists() or seen.exists():
+    if marker.exists() or (seen.exists() and not fresh_ledger):
         return
     try:
         marker.write_text(GITIGNORE_TEXT, encoding="utf-8")
@@ -161,16 +168,38 @@ class ReadResult:
 
 
 class Ledger:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, project_dir: Path | None = None):
         self.path = Path(path)
         self.lock_path = self.path.with_suffix(".lock")
+        # When set, the ledger must really live inside this folder (no symlink out of it).
+        self.project_dir = Path(project_dir) if project_dir else None
+
+    def _check_location(self) -> None:
+        """Refuse a ledger that is a symlink, or whose folder points outside the project.
+
+        A cloned repo could ship ``.holdover`` as a link to somewhere else, so your
+        prompts would be written there.
+        """
+        if self.project_dir is None:
+            return
+        for candidate in (self.path, self.path.parent):
+            if candidate.is_symlink():
+                raise LedgerError(f"{candidate} is a symbolic link; Holdover won't write your prompts through it")
+        if self.path.parent.exists():
+            real = os.path.realpath(self.path.parent)
+            root = os.path.realpath(self.project_dir)
+            if os.path.normcase(real) != os.path.normcase(root) and not os.path.normcase(real).startswith(
+                    os.path.normcase(root).rstrip("\\/") + os.sep):
+                raise LedgerError(f"{self.path.parent} resolves outside the project; Holdover won't use it")
 
     # ---- reading -------------------------------------------------------
     def read(self) -> ReadResult:
         events, raws, bad = [], [], []
         if not self.path.exists():
             return ReadResult(events, raws, bad)
-        with open(self.path, "r", encoding="utf-8", newline="") as fh:
+        self._check_location()
+        # Bad bytes read as U+FFFD; the changed text then breaks the hash chain, so verify reports it.
+        with open(self.path, "r", encoding="utf-8", errors="replace", newline="") as fh:
             for number, line in enumerate(fh, start=1):
                 raw = line.rstrip("\r\n")
                 if not raw.strip():
@@ -196,6 +225,7 @@ class Ledger:
     @contextlib.contextmanager
     def transaction(self) -> Iterator["_Txn"]:
         """Hold the lock, see the current state, and append consistently."""
+        self._check_location()
         with _file_lock(self.lock_path):
             yield _Txn(self)
 
@@ -209,8 +239,13 @@ class Ledger:
         event["v"] = SCHEMA_VERSION
         event["prev"] = prev_hash
         raw = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        fresh = not self.path.exists()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _ensure_gitignore(self.path.parent)
+        self._check_location()
+        _ensure_gitignore(self.path.parent, fresh)
+        if fresh and os.name != "nt":
+            # Only you can read your prompts.
+            os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
         # A hook killed mid-write can leave a line with no newline; never glue onto it.
         needs_newline = False
         if self.path.exists() and self.path.stat().st_size:
@@ -313,23 +348,49 @@ def _valid_check(check) -> bool:
     return bool(needed) and all(isinstance(check.get(key), str) and check.get(key) for key in needed)
 
 
+ID_PATTERN = re.compile(r"A-[0-9]{1,9}")
+_SOURCES = {"prompt", "agent", "cli"}
+
+
+def _valid_id(value) -> bool:
+    return isinstance(value, str) and ID_PATTERN.fullmatch(value) is not None
+
+
+def _session(value):
+    """A session id is shown to Claude, so it must be one short line of plain characters."""
+    if isinstance(value, str) and 0 < len(value) <= 128 and re.fullmatch(r"[A-Za-z0-9_.:\-]+", value):
+        return value
+    return None
+
+
+def _backs_verified(proof) -> bool:
+    return isinstance(proof, dict) and bool(proof.get("ok")) and bool(proof.get("verified")) \
+        and proof.get("type") in {"cmd", "file", "url"}
+
+
 def replay(events: list) -> dict:
-    """Rebuild every ask's current state from the event list."""
+    """Rebuild every ask's current state from the event list.
+
+    The ledger is a plain file that may come with a cloned repo, so anything that
+    doesn't look like Holdover wrote it is skipped: ask ids must be ``A-<number>``,
+    and a close only counts as verified when the ask has passing proof Holdover
+    observed since it was last reopened.
+    """
     asks: dict = {}
     for event in events:
         kind = event.get("event")
         ask_id = event.get("id")
-        if not isinstance(ask_id, str):
+        if not _valid_id(ask_id):
             continue
         if kind == "open":
             asks[ask_id] = Ask(
                 id=ask_id,
                 text=_text(event.get("text")),
                 kind=event.get("kind") if event.get("kind") in ("task", "question") else "task",
-                session=_opt(event.get("session")),
-                source=_text(event.get("source")) or "prompt",
+                session=_session(event.get("session")),
+                source=event.get("source") if event.get("source") in _SOURCES else "prompt",
                 opened_at=_text(event.get("ts")),
-                parent=_opt(event.get("parent")),
+                parent=event.get("parent") if _valid_id(event.get("parent")) else None,
                 last_activity=_text(event.get("ts")),
             )
             continue
@@ -358,7 +419,7 @@ def replay(events: list) -> dict:
                     ask.expects.append(check)
         elif kind == "close":
             ask.status = DONE
-            ask.verified = bool(event.get("verified"))
+            ask.verified = bool(event.get("verified")) and any(_backs_verified(p) for p in ask.fresh)
             ask.closed_at = _opt(event.get("ts"))
             ask.reason = _opt(event.get("reason"))
         elif kind == "wait":
@@ -377,7 +438,7 @@ def replay(events: list) -> dict:
         elif kind == "retype":
             ask.kind = event.get("kind") if event.get("kind") in ("task", "question") else ask.kind
         elif kind == "claim":
-            session = event.get("session")
+            session = _session(event.get("session"))
             if session and session not in ask.claims:
                 ask.claims.append(session)
     return asks
