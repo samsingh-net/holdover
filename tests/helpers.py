@@ -1,0 +1,60 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from receipts import config  # noqa: E402
+
+
+class ProjectCase(unittest.TestCase):
+    """Each test gets a throwaway project folder with a .git marker."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self._tmp.name).resolve()
+        (self.project / ".git").mkdir()
+        self._env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "RECEIPTS_LEDGER", "RECEIPTS_DISABLE",
+                                                    "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_SESSION_ID")}
+        for key in self._env:
+            os.environ.pop(key, None)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.project)
+
+    def tearDown(self):
+        for key, value in self._env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._tmp.cleanup()
+
+    def settings(self):
+        return config.load(self.project)
+
+    def env(self, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in self._env}
+        env["CLAUDE_PROJECT_DIR"] = str(self.project)
+        env.update(extra)
+        return env
+
+    def hook(self, event, payload, **env):
+        payload = dict(payload)
+        payload.setdefault("cwd", str(self.project))
+        done = subprocess.run([sys.executable, str(ROOT / "hooks" / "run.py"), event],
+                              input=json.dumps(payload), capture_output=True, text=True,
+                              env=self.env(**env), timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = done.stdout.strip()
+        return json.loads(out) if out else None
+
+    def cli(self, *args, ok=True, **env):
+        done = subprocess.run([sys.executable, str(ROOT / "bin" / "receipts"), *args], capture_output=True,
+                              text=True, cwd=str(self.project), env=self.env(**env), timeout=60)
+        if ok is not None:
+            self.assertEqual(done.returncode == 0, ok, f"{args}: {done.stdout}{done.stderr}")
+        return done

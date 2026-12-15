@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Replay two Claude Code sessions through Receipts' real hooks and CLI.
+
+Claude Code runs each hook as `python3 hooks/run.py <event>` with a JSON
+payload on stdin. This script does exactly that, in a throwaway project,
+so you can watch what the agent and the person would see without
+spending any model usage.
+
+    python3 demo/run_demo.py
+"""
+from __future__ import annotations
+
+import json
+import shlex
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUN = [sys.executable, str(ROOT / "hooks" / "run.py")]
+CLI = [sys.executable, str(ROOT / "bin" / "receipts")]
+
+
+def banner(text: str) -> None:
+    print(f"\n=== {text} ===")
+
+
+def hook(project: Path, event: str, payload: dict) -> None:
+    payload = {"cwd": str(project), **payload}
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_PLUGIN_ROOT": str(ROOT)}
+    done = subprocess.run(RUN + [event], input=json.dumps(payload), capture_output=True, text=True, env=env)
+    out = done.stdout.strip()
+    if not out:
+        print(f"[{event} hook] (no output: the session carries on normally)")
+        return
+    data = json.loads(out)
+    if data.get("decision") == "block":
+        print(f"[{event} hook] BLOCKED the stop. Claude is told:")
+        print(textwrap.indent(data["reason"], "    "))
+    elif "systemMessage" in data:
+        print(f"[{event} hook] let the session stop, and warned the person:")
+        print(textwrap.indent(data["systemMessage"], "    "))
+    elif "hookSpecificOutput" in data:
+        spec = data["hookSpecificOutput"]
+        if "additionalContext" in spec:
+            print(f"[{event} hook] added this to Claude's context:")
+            print(textwrap.indent(spec["additionalContext"], "    "))
+        else:
+            print(f"[{event} hook] {spec.get('permissionDecision')}: {spec.get('permissionDecisionReason')}")
+
+
+def cli(project: Path, session: str, *args: str) -> None:
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "CLAUDE_CODE_SESSION_ID": session}
+    print(f"$ receipts {shlex.join(args)}")
+    done = subprocess.run(CLI + list(args), capture_output=True, text=True, env=env, cwd=project)
+    print(textwrap.indent((done.stdout + done.stderr).rstrip(), "    "))
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "slugify-lib"
+        project.mkdir()
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        (project / "slugify.py").write_text("def slugify(text):\n    return text.lower().replace(' ', '-')\n")
+        (project / "test_slugify.py").write_text(textwrap.dedent("""\
+            import unittest
+            from slugify import slugify
+
+            class T(unittest.TestCase):
+                def test_spaces(self):
+                    self.assertEqual(slugify("Hello World"), "hello-world")
+                def test_punctuation(self):
+                    self.assertEqual(slugify("Hi, there!"), "hi-there")
+            """))
+
+        banner("Session A starts")
+        hook(project, "session-start", {"session_id": "A", "source": "startup"})
+
+        banner("The person asks for two things and a question")
+        hook(project, "prompt", {"session_id": "A", "prompt": "Make slugify strip punctuation so the tests pass"})
+        hook(project, "prompt", {"session_id": "A", "prompt": "Also add a README section on slugify"})
+        hook(project, "prompt", {"session_id": "A", "prompt": "does slugify handle unicode?"})
+        hook(project, "prompt", {"session_id": "A", "prompt": "thanks"})
+
+        banner("Claude says it's done without proof and tries to stop")
+        hook(project, "stop", {"session_id": "A", "last_assistant_message":
+                               "Not yet for unicode. Both changes are done and all tests pass!"})
+
+        banner("Claude tries to close R-1 with the tests, but they still fail")
+        cli(project, "A", "close", "R-1", "--cmd", "python3 -m unittest -q")
+
+        banner("Claude actually fixes the code, and the same proof now passes")
+        (project / "slugify.py").write_text(
+            "import re\n\ndef slugify(text):\n    return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-')\n")
+        cli(project, "A", "close", "R-1", "--cmd", "python3 -m unittest -q")
+
+        banner("Claude tries to edit the ledger directly")
+        hook(project, "pre-tool", {"session_id": "A", "tool_name": "Bash",
+                                   "tool_input": {"command": "sed -i 's/open/done/' .receipts/ledger.jsonl"}})
+
+        banner("Claude stops again with the README still undone")
+        hook(project, "stop", {"session_id": "A", "last_assistant_message": "Slugify is fixed and tested."})
+        cli(project, "A", "wait", "R-2", "--reason", "the person wants to pick the README tone first")
+        hook(project, "stop", {"session_id": "A", "last_assistant_message": "Fixed slugify; README waits on you."})
+
+        banner("Next day: session B starts fresh")
+        cli(project, "B", "reopen", "R-2", "--reason", "tone picked: short and plain")
+        hook(project, "session-start", {"session_id": "B", "source": "startup"})
+        cli(project, "B", "claim", "R-2")
+        (project / "README.md").write_text("# slugify-lib\n\n## slugify\nTurns text into URL-safe slugs.\n")
+        cli(project, "B", "close", "R-2", "--file", "README.md")
+
+        banner("What the person sees")
+        cli(project, "B", "list", "--all")
+        cli(project, "B", "stats")
+        cli(project, "B", "verify", "--rerun", "--yes")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

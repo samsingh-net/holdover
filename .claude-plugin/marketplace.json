@@ -1,0 +1,13 @@
+{
+  "name": "receipts-local",
+  "owner": {"name": "Sam Singh"},
+  "description": "Local marketplace for trying Receipts before it's published.",
+  "plugins": [
+    {
+      "name": "receipts",
+      "source": "./",
+      "description": "Asks ledger with proof-gated \"done\".",
+      "version": "0.1.0"
+    }
+  ]
+}
