@@ -1,6 +1,6 @@
 {
   "name": "holdover",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Asks ledger for Claude Code: logs every request you make, brings open ones back each session, and won't let Claude say \"done\" without proof it can check.",
   "author": {"name": "Sam Singh"},
   "license": "MIT",

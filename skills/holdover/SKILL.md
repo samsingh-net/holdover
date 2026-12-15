@@ -27,6 +27,15 @@ Rules:
   link), close with `--unverified` and say plainly that it's unverified.
 - If a `--cmd` proof fails, the ask stays open. Fix the work, don't weaken the
   check.
+- When the request says how it will be judged ("tests pass", "the PDF exists",
+  "the page loads"), write that down before you start:
+  `holdover expect A-3 --cmd "pytest -q" --file dist/report.pdf`. Close is
+  then held to every item on that list. Don't loosen it with `--replace`
+  unless the person changed what they want, and say why in `--reason`.
+- Proof recorded before an ask was reopened doesn't count; close it with new
+  proof.
+- At session start Holdover may say some asks are stale. Mention them to the
+  person once, in a line, so they can decide; don't start on them unasked.
 - One message with several separate asks: `holdover add "<ask>" --parent A-3`
   for each, then `holdover drop A-3 --reason "split into A-4, A-5"`.
 - Ending your turn with a question for the person? Mark the ask

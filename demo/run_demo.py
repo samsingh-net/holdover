@@ -59,8 +59,17 @@ def cli(project: Path, session: str, *args: str) -> None:
     print(textwrap.indent((done.stdout + done.stderr).rstrip(), "    "))
 
 
+def day(when: str) -> None:
+    """Pin Holdover's clock so the demo shows ages and stale asks the same way every run."""
+    os.environ["HOLDOVER_NOW"] = when
+    os.environ["HOLDOVER_TEST_CLOCK"] = "1"
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
+        # Keep the cross-project list inside the demo's temp folder, not in your real settings folder.
+        os.environ["HOLDOVER_HOME"] = str(Path(tmp) / "holdover-home")
+        day("2026-12-01T09:00:00Z")
         project = Path(tmp) / "slugify-lib"
         project.mkdir()
         subprocess.run(["git", "init", "-q", str(project)], check=True)
@@ -85,9 +94,15 @@ def main() -> int:
         hook(project, "prompt", {"session_id": "s1", "prompt": "does slugify handle unicode?"})
         hook(project, "prompt", {"session_id": "s1", "prompt": "thanks"})
 
+        banner("The request named the tests, so Claude writes that down as A-1's checklist")
+        cli(project, "s1", "expect", "A-1", "--cmd", "python3 -m unittest -q")
+
         banner("Claude says it's done without proof and tries to stop")
         hook(project, "stop", {"session_id": "s1", "last_assistant_message":
                                "Not yet for unicode. Both changes are done and all tests pass!"})
+
+        banner("Claude tries to close A-1 with a note instead; the checklist refuses")
+        cli(project, "s1", "close", "A-1", "--note", "fixed it", "--unverified")
 
         banner("Claude tries to close A-1 with the tests, but they still fail")
         cli(project, "s1", "close", "A-1", "--cmd", "python3 -m unittest -q")
@@ -107,16 +122,27 @@ def main() -> int:
         hook(project, "stop", {"session_id": "s1", "last_assistant_message": "Fixed slugify; README waits on you."})
 
         banner("Next day: session 2 starts fresh")
+        day("2026-12-02T09:00:00Z")
         cli(project, "s2", "reopen", "A-2", "--reason", "tone picked: short and plain")
         hook(project, "session-start", {"session_id": "s2", "source": "startup"})
         cli(project, "s2", "claim", "A-2")
         (project / "README.md").write_text("# slugify-lib\n\n## slugify\nTurns text into URL-safe slugs.\n")
         cli(project, "s2", "close", "A-2", "--file", "README.md")
 
+        banner("The person asks for one more thing, and then the project goes quiet")
+        hook(project, "prompt", {"session_id": "s2", "prompt": "Add a max-length option to slugify"})
+        cli(project, "s2", "wait", "A-4", "--reason", "the person is deciding the default length")
+
+        banner("A week later: session 3 starts and is told about the stale ask")
+        day("2026-12-09T09:00:00Z")
+        hook(project, "session-start", {"session_id": "s3", "source": "startup"})
+
         banner("What the person sees")
-        cli(project, "s2", "list", "--all")
-        cli(project, "s2", "stats")
-        cli(project, "s2", "verify", "--rerun", "--yes")
+        cli(project, "s3", "status")
+        cli(project, "s3", "digest", "--since", "14d")
+        cli(project, "s3", "projects")
+        cli(project, "s3", "stats")
+        cli(project, "s3", "verify", "--rerun", "--yes")
     return 0
 
 

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import checklist
 from . import evidence as ev
+from . import registry
 from .config import Settings
 from .ledger import ACTIVE, DONE, DROPPED, OPEN, WAITING, Ask, Ledger, LedgerError, normalize_id
 from .redact import redact
@@ -25,14 +27,47 @@ def open_ask(settings: Settings, text: str, kind: str = "task", session: str | N
     cleaned = _clip(redact(text), int(settings["max_ask_chars"]))
     if not cleaned:
         raise LedgerError("an ask needs some text")
-    with ledger_for(settings).transaction() as txn:
+    ledger = ledger_for(settings)
+    with ledger.transaction() as txn:
         if parent:
             txn.get(parent)
             parent = normalize_id(parent)
         ask_id = txn.next_id()
         txn.append({"event": "open", "id": ask_id, "text": cleaned, "kind": kind,
                     "session": session, "source": source, "parent": parent})
-        return txn.state[ask_id]
+        ask = txn.state[ask_id]
+    if settings["register"] and not registry.disabled():
+        registry.add(ledger.path, settings.project_dir)
+    return ask
+
+
+def expect_ask(settings: Settings, ask_id: str, checks: list, session: str | None = None,
+               replace: bool = False, reason: str | None = None) -> Ask:
+    """Add "done when" checks to an ask, or replace its list (which needs a reason)."""
+    reason = redact((reason or "").strip())
+    if replace and not reason:
+        raise LedgerError("replacing a checklist needs --reason (it loosens or changes what 'done' means)")
+    if not checks and not replace:
+        raise LedgerError("give at least one --cmd, --file or --url to expect")
+    with ledger_for(settings).transaction() as txn:
+        ask = txn.get(ask_id)
+        if ask.status not in ACTIVE:
+            raise LedgerError(f"can't change the checklist of {ask.id}: it is {ask.status}")
+        if ask.kind != "task":
+            raise LedgerError(f"{ask.id} is a question; retype it to a task before giving it a checklist")
+        txn.append({"event": "expect", "id": ask.id, "checks": checks, "replace": bool(replace),
+                    "session": session, "reason": reason or None})
+        return txn.state[ask.id]
+
+
+def record_nudges(settings: Settings, ask_ids: list, session: str | None = None) -> None:
+    """Note that Claude was asked to mention these stale asks, so the next session doesn't repeat it."""
+    if not ask_ids:
+        return
+    with ledger_for(settings).transaction() as txn:
+        for ask_id in ask_ids:
+            if ask_id in txn.state:
+                txn.append({"event": "nudge", "id": ask_id, "session": session})
 
 
 def add_proofs(settings: Settings, ask_id: str, proofs: list, session: str | None = None) -> Ask:
@@ -58,10 +93,24 @@ def close_ask(settings: Settings, ask_id: str, proofs: list, session: str | None
         for proof in proofs:
             txn.append({"event": "evidence", "id": ask.id, "proof": proof, "session": session})
         ask = txn.state[ask.id]
-        good = [p for p in ask.evidence if p.get("ok")]
+        # Proof from before a reopen doesn't count: the ask was reopened because it wasn't done.
+        # For each command, file or link, only its newest check counts: a pass that
+        # later failed is no longer proof.
+        latest = checklist.latest_by_target(ask)
+        newest = {id(p) for p in latest.values()}
+        good = [p for p in ask.fresh if p.get("ok")
+                and (checklist.target_of(p) is None or id(p) in newest)]
         failed_now = [p for p in proofs if not p.get("ok")]
         if failed_now:
             raise LedgerError(f"{ask.id} stays open: {describe_failure(failed_now[0])}")
+        failed_since = [p for p in latest.values() if not p.get("ok")]
+        if failed_since:
+            raise LedgerError(f"{ask.id} stays open: its latest check failed ({describe_failure(failed_since[0])}). "
+                              f"Run it again once it passes.")
+        unmet = checklist.missing(ask)
+        if unmet:
+            listed = "; ".join(checklist.label(c) for c in unmet)
+            raise LedgerError(f"{ask.id} stays open: its checklist still needs {listed}")
         if not good:
             raise LedgerError(f"{ask.id} has no proof yet. Add --cmd, --file, --url or --note.")
         verified = any(p.get("verified") for p in good)
@@ -141,6 +190,9 @@ def retype_ask(settings, ask_id, kind, session=None, reason=None):
         if kind == "question" and not reason:
             # A question closes itself on the next reply, so this needs a stated reason.
             raise LedgerError(f"turning {ask.id} into a question needs --reason")
+        if kind == "question" and ask.expects:
+            raise LedgerError(f"{ask.id} has a done-when checklist; a question would close without it. "
+                              f"Clear it first with `expect {ask.id} --replace --reason \"...\"`")
         txn.append({"event": "retype", "id": ask.id, "kind": kind, "session": session, "reason": reason or None})
         return txn.state[ask.id]
 
@@ -171,7 +223,7 @@ def gate_streak(events: list, session: str | None) -> int:
     """
     streak = 0
     for event in reversed(events):
-        if event.get("session") != session:
+        if event.get("session") != session or event.get("event") == "nudge":
             continue
         if event.get("event") == "gate":
             if event.get("action") == "block":

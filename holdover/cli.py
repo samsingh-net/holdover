@@ -10,11 +10,16 @@ import json
 import os
 import sys
 
-from . import __version__, config, evidence, ops, report
-from .ledger import ACTIVE, DONE, DROPPED, LedgerError
+from . import __version__, checklist, clock, config, evidence, ops, registry, report
+from .ledger import ACTIVE, DONE, OPEN, WAITING, LedgerError
 
 EPILOG = """examples:
+  holdover                              one-screen status: stale, open, waiting, recently closed
   holdover list                         open and waiting asks
+  holdover expect A-3 --cmd "pytest -q" A-3 can't close until that command passes
+  holdover stale                        asks with no activity for a while
+  holdover digest --since 7d            what got asked, done and dropped this week (Markdown)
+  holdover projects                     open asks across every project on this computer
   holdover close A-3 --cmd "pytest -q"  run the tests; close A-3 only if they pass
   holdover close A-4 --file dist/report.pdf
   holdover close A-5 --url https://github.com/o/r/pull/9 --fetch
@@ -44,6 +49,13 @@ def _print_ask(ask, verbose: bool = False) -> None:
         if ask.reason:
             print(f"  reason: {ask.reason}")
         print(f"  text: {ask.text}")
+        if ask.expects:
+            print("  done when:")
+            for line in checklist.lines(ask, indent="    "):
+                print(line)
+        for event in ask.history:
+            if event.get("event") == "expect" and event.get("replace"):
+                print(f"  checklist replaced {event.get('ts', '?')}: {report.short(str(event.get('reason') or '?'), 90)}")
         for proof in ask.evidence:
             print(report.proof_line(proof))
             if proof.get("type") == "cmd" and proof.get("output_tail") and not proof.get("ok"):
@@ -200,22 +212,29 @@ def cmd_verify(settings, args) -> int:
     state = ledger.state()
     if args.rerun and not args.yes:
         # The ledger is a plain file: a cloned repo could plant commands in it.
-        # Show what would run and make the person say yes.
+        # Show what would run and make the person say yes. A damaged chain comes first.
+        if problems:
+            print(f"{len(problems)} problem(s) with the ledger itself, so nothing was re-run:")
+            for problem in problems:
+                print(f"- {problem}")
+            return 1
         commands = [(a.id, p.get("command", "")) for a in sorted(state.values(), key=_order) if a.status == DONE
-                    for p in a.evidence if p.get("type") == "cmd" and p.get("ok")]
+                    for p in a.fresh if p.get("type") == "cmd" and p.get("ok")]
         if not commands:
             print("No passing --cmd proofs to re-run.")
             return 0
         print("--rerun would run these commands from the ledger, in the project folder:")
         for ask_id, command in commands:
-            print(f"  {ask_id}: {command}")
+            # Quoted, so a planted carriage return or escape code can't hide the real command.
+            print(f"  {ask_id}: {json.dumps(command, ensure_ascii=True)}")
         print("Read them first. If they're all yours, run: holdover verify --rerun --yes")
         return 2
     checked = 0
     for ask in sorted(state.values(), key=_order):
         if ask.status != DONE:
             continue
-        for proof in ask.evidence:
+        # Only proof since the last reopen backs the current "done".
+        for proof in ask.fresh:
             if not proof.get("ok") or proof.get("type") in {"note", "reply"}:
                 continue
             checked += 1
@@ -240,13 +259,146 @@ def cmd_export(settings, args) -> int:
     print("| Ask | Status | Request | Proof |")
     print("|---|---|---|---|")
     for ask in asks:
-        proof = "; ".join(report.proof_line(p).strip() for p in ask.evidence if p.get("ok")) or (ask.reason or "")
+        proof = "; ".join(report.proof_line(p).strip() for p in ask.fresh if p.get("ok")) or (ask.reason or "")
         cells = [ask.id, report.status_label(ask), report.short(ask.text, 80), report.short(proof, 90)]
         print("| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |")
     print()
     print("```")
     print(report.stats_text(numbers))
     print("```")
+    return 0
+
+
+def _stale_days(settings, args) -> float:
+    days = getattr(args, "days", None)
+    if days is not None and days < 0:
+        raise LedgerError("--days can't be negative")
+    return float(days if days is not None else settings["stale_days"])
+
+
+def cmd_status(settings, args) -> int:
+    ledger = ops.ledger_for(settings)
+    events = ledger.events()
+    state = ledger.state()
+    if args.json:
+        current = clock.now()
+        stale = report.stale_asks(state, _stale_days(settings, args), current)
+        tasks = sorted((a for a in state.values() if a.kind == "task"), key=_order)
+        print(json.dumps({"project": str(settings.project_dir), "stats": report.stats(state, events),
+                          "stale": [a.id for a in stale],
+                          "open": [a.to_dict() for a in tasks if a.status == OPEN],
+                          "waiting": [a.to_dict() for a in tasks if a.status == WAITING]},
+                         indent=2, ensure_ascii=False))
+        return 0
+    print(report.status_text(state, events, settings.project_dir.name or str(settings.project_dir),
+                             _stale_days(settings, args)))
+    return 0
+
+
+def cmd_stale(settings, args) -> int:
+    state = ops.ledger_for(settings).state()
+    days = _stale_days(settings, args)
+    if days <= 0:
+        if args.json:
+            print("[]")
+        elif getattr(args, "days", None) is not None:
+            print("--days 0 turns staleness off, so nothing is stale.")
+        else:
+            print("Staleness is off (stale_days is 0). Pass --days N to check anyway.")
+        return 0
+    current = clock.now()
+    stale = report.stale_asks(state, days, current)
+    if args.json:
+        print(json.dumps([a.to_dict() for a in stale], indent=2, ensure_ascii=False))
+        return 0
+    if not stale:
+        print(f"No asks have gone {days:g}+ days without activity.")
+        return 0
+    print(f"{len(stale)} ask(s) with no activity for {days:g}+ days. Finish, wait on or drop each one:")
+    for ask in stale:
+        print(f"{report.ask_line(ask, 80)}  (quiet {clock.age_text(ask.last_activity, current)})")
+    return 0
+
+
+def cmd_expect(settings, args) -> int:
+    checks = checklist.make_checks(settings.project_dir, args.cmd or [], args.file or [], args.url or [])
+    ask = ops.expect_ask(settings, args.id, checks, session=_session(args), replace=args.replace,
+                         reason=args.reason)
+    if not ask.expects:
+        print(f"{ask.id} has no checklist now; any proof Holdover can check will close it.")
+        return 0
+    print(f"{ask.id} is done when:")
+    for line in checklist.lines(ask):
+        print(line)
+    return 0
+
+
+def cmd_digest(settings, args) -> int:
+    ledger = ops.ledger_for(settings)
+    current = clock.now()
+    try:
+        start = clock.since(args.since, current)
+    except ValueError as exc:
+        raise LedgerError(str(exc))
+    state = ledger.state()
+    data = report.digest(state, ledger.events(), start, current)
+    if args.json:
+        print(json.dumps(report.digest_json(data), indent=2, ensure_ascii=False))
+        return 0
+    stale_ids = {a.id for a in report.stale_asks(state, float(settings["stale_days"]), current)}
+    print(report.digest_markdown(data, settings.project_dir.name or str(settings.project_dir), stale_ids, current))
+    return 0
+
+
+def cmd_projects(settings, args) -> int:
+    try:
+        if args.prune:
+            removed = registry.prune()
+            print(f"Forgot {len(removed)} project(s) whose ledger is gone." if removed else "Nothing to prune.")
+            return 0
+        if args.add:
+            if not settings.ledger_path.is_file():
+                raise LedgerError("this project has no ledger yet")
+            result = registry.add(settings.ledger_path, settings.project_dir)
+            if result == registry.FAILED:
+                raise LedgerError(f"couldn't write {registry.registry_path()}")
+            print(f"{'Added' if result == registry.ADDED else 'Already listed'}: {settings.project_dir}")
+            return 0
+        if args.scan:
+            if not os.path.isdir(args.scan):
+                raise LedgerError(f"{args.scan} isn't a folder")
+            found = registry.scan(args.scan)
+            results = [registry.add(ledger_path, project) for ledger_path, project in found]
+            failed = results.count(registry.FAILED)
+            # With --json, keep stdout pure JSON.
+            print(f"Found {len(found)} ledger(s) under {args.scan}; {results.count(registry.ADDED)} new."
+                  + (f" {failed} couldn't be saved to {registry.registry_path()}." if failed else ""),
+                  file=sys.stderr if args.json else sys.stdout)
+        registry.read()  # say so if the list itself is damaged, rather than showing nothing
+    except registry.RegistryError as exc:
+        raise LedgerError(str(exc))
+    current = clock.now()
+    rows = [registry.summarize(entry, current) for entry in registry.load()]
+    if args.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+        return 0
+    if not rows:
+        print(f"No projects listed yet in {registry.registry_path()}. They appear as Holdover logs their first ask, "
+              f"or run `holdover projects --scan <folder>`.")
+        return 0
+    rows.sort(key=lambda r: (-(r.get("stale") or 0), -(r.get("open") or 0), r["name"].lower()))
+    print(f"{'Project':<24} {'Open':>4} {'Wait':>4} {'Stale':>5} {'Oldest':>6} {'Proof':>6}")
+    for row in rows:
+        if row.get("error"):
+            print(f"{report.short(row['name'], 24):<24} {row['error']}  ({row['project']})")
+            continue
+        rate = f"{row['proof_rate']:.0%}" if row.get("proof_rate") is not None else "-"
+        print(f"{report.short(row['name'], 24):<24} {row['open']:>4} {row['waiting']:>4} {row['stale']:>5} "
+              f"{row.get('oldest_open') or '-':>6} {rate:>6}")
+    total_open = sum(r.get("open") or 0 for r in rows)
+    total_stale = sum(r.get("stale") or 0 for r in rows)
+    print(f"\n{len(rows)} project(s), {total_open} open, {total_stale} stale. "
+          f"`holdover projects --json` has the paths.")
     return 0
 
 
@@ -314,6 +466,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="with --rerun: actually run them")
 
     sub.add_parser("export", help="Markdown table of every ask")
+
+    p = sub.add_parser("status", help="one screen: stale, open, waiting, recently closed (the default)")
+    p.add_argument("--days", type=float, help="stale after this many quiet days (default: config stale_days)")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("stale", help="asks with no activity for a while")
+    p.add_argument("--days", type=float, help="quiet days that count as stale (default: config stale_days)")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("expect", help="set what 'done' means for an ask; close is held to it")
+    p.add_argument("id")
+    p.add_argument("--cmd", action="append", help="command that must pass before closing (repeatable)")
+    p.add_argument("--file", action="append", help="file that must exist before closing (repeatable)")
+    p.add_argument("--url", action="append", help="link that must answer when fetched (repeatable)")
+    p.add_argument("--replace", action="store_true", help="replace the checklist instead of adding to it")
+    p.add_argument("--reason", help="required with --replace")
+
+    p = sub.add_parser("digest", help="what got asked, done and dropped in a window (Markdown)")
+    p.add_argument("--since", default="7d", help="7d, 24h, 90m, 2w or YYYY-MM-DD (default 7d)")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("projects", help="open asks across every project on this computer")
+    p.add_argument("--scan", metavar="FOLDER", help="find ledgers under FOLDER and list them")
+    p.add_argument("--add", action="store_true", help="list this project")
+    p.add_argument("--prune", action="store_true", help="forget projects whose ledger is gone")
+    p.add_argument("--json", action="store_true")
     return parser
 
 
@@ -321,7 +499,8 @@ COMMANDS = {
     "init": cmd_init, "path": cmd_path, "add": cmd_add, "list": cmd_list, "show": cmd_show,
     "close": cmd_close, "evidence": cmd_evidence, "wait": cmd_wait, "drop": cmd_drop,
     "reopen": cmd_reopen, "claim": cmd_claim, "retype": cmd_retype, "stats": cmd_stats,
-    "verify": cmd_verify, "export": cmd_export,
+    "verify": cmd_verify, "export": cmd_export, "status": cmd_status, "stale": cmd_stale,
+    "expect": cmd_expect, "digest": cmd_digest, "projects": cmd_projects,
 }
 
 
@@ -333,10 +512,10 @@ def main(argv: list | None = None) -> int:
             pass
     parser = build_parser()
     args = parser.parse_args(argv)
-    command = args.command or "list"
+    command = args.command or "status"
     if args.command is None:
-        args.all = args.json = False
-        args.only_session = None
+        args.json = False
+        args.days = None
     settings = config.load()
     try:
         return COMMANDS[command](settings, args)

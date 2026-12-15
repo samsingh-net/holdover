@@ -20,10 +20,17 @@ class ProjectCase(unittest.TestCase):
         self.project = Path(self._tmp.name).resolve()
         (self.project / ".git").mkdir()
         self._env = {k: os.environ.get(k) for k in ("CLAUDE_PROJECT_DIR", "HOLDOVER_LEDGER", "HOLDOVER_DISABLE",
-                                                    "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_SESSION_ID")}
+                                                    "CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_SESSION_ID", "HOLDOVER_HOME",
+                                                    "HOLDOVER_NOW", "HOLDOVER_TEST_CLOCK", "HOLDOVER_NO_REGISTRY",
+                                                    "XDG_CONFIG_HOME")}
         for key in self._env:
             os.environ.pop(key, None)
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.project)
+        # Keep the cross-project registry inside the test's temp folder.
+        self.home = self.project / "_holdover_home"
+        os.environ["HOLDOVER_HOME"] = str(self.home)
+        # Tests pin the clock with HOLDOVER_NOW; this lets the pin stamp new events too.
+        os.environ["HOLDOVER_TEST_CLOCK"] = "1"
 
     def tearDown(self):
         for key, value in self._env.items():
@@ -39,6 +46,8 @@ class ProjectCase(unittest.TestCase):
     def env(self, **extra):
         env = {k: v for k, v in os.environ.items() if k not in self._env}
         env["CLAUDE_PROJECT_DIR"] = str(self.project)
+        env["HOLDOVER_HOME"] = str(self.home)
+        env["HOLDOVER_TEST_CLOCK"] = "1"
         env.update(extra)
         return env
 

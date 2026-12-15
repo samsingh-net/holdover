@@ -156,7 +156,7 @@ class CliTests(ProjectCase):
         stats = json.loads(self.cli("stats", "--json").stdout)
         self.assertEqual(stats["done_verified"], 1)
         preview = self.cli("verify", "--rerun", ok=False)
-        self.assertIn("A-1: true", preview.stdout)
+        self.assertIn('A-1: "true"', preview.stdout)
         verified = self.cli("verify", "--rerun", "--yes").stdout
         self.assertIn("intact", verified)
         export = self.cli("export").stdout

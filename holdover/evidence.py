@@ -26,6 +26,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from . import __version__
 from .redact import redact
 
 TAIL_LINES = 30
@@ -77,6 +78,9 @@ def run_command(command: str, cwd: Path, timeout: int) -> dict:
     return {
         "type": "cmd",
         "command": redact(command),
+        # Hash of the exact command that ran, so a checklist can match it even when
+        # redaction makes two different commands print the same.
+        "command_sha256": text_digest(command.strip()),
         "cwd": str(cwd),
         "exit_code": code,
         "timed_out": timed_out,
@@ -86,6 +90,10 @@ def run_command(command: str, cwd: Path, timeout: int) -> dict:
         "ok": code == 0 and not timed_out,
         "verified": code == 0 and not timed_out,
     }
+
+
+def text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def file_digest(path: Path) -> str:
@@ -130,14 +138,14 @@ def _is_http_url(text: str) -> bool:
 
 
 def check_url(url: str, fetch: bool, timeout: int = 15) -> dict:
-    proof = {"type": "url", "url": redact(url)}
+    proof = {"type": "url", "url": redact(url), "url_sha256": text_digest(url.strip())}
     if not _is_http_url(url):
         proof.update(ok=False, verified=False, error="not an http(s) link")
         return proof
     if not fetch:
         proof.update(ok=True, verified=False, checked=False)
         return proof
-    request = urllib.request.Request(url, method="GET", headers={"User-Agent": "holdover-verifier/0.1"})
+    request = urllib.request.Request(url, method="GET", headers={"User-Agent": f"holdover-verifier/{__version__}"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - http(s) only, checked above
             status = response.status

@@ -27,7 +27,9 @@ ACTIVE = (OPEN, WAITING)
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    from . import clock
+
+    return clock.stamp_now().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def line_hash(raw: str) -> str:
@@ -117,8 +119,15 @@ class Ask:
     verified: bool = False
     reason: str | None = None
     evidence: list = field(default_factory=list)
+    # Proof recorded since the ask was last reopened: only this counts toward closing it.
+    fresh: list = field(default_factory=list)
+    # "Done when" checks the ask must meet before it can close (see checklist.py).
+    expects: list = field(default_factory=list)
     claims: list = field(default_factory=list)
     history: list = field(default_factory=list)
+    last_activity: str = ""
+    # When Holdover last asked Claude to mention this ask as stale (not activity).
+    last_nudged: str = ""
 
     def belongs_to(self, session: str | None) -> bool:
         return session is not None and (self.session == session or session in self.claims)
@@ -137,6 +146,9 @@ class Ask:
             "closed_at": self.closed_at,
             "reason": self.reason,
             "claims": list(self.claims),
+            "expects": list(self.expects),
+            "fresh_evidence": list(self.fresh),
+            "last_activity": self.last_activity,
             "evidence": list(self.evidence),
         }
 
@@ -167,8 +179,8 @@ class Ledger:
                     event = json.loads(raw)
                     if not isinstance(event, dict):
                         raise ValueError("not an object")
-                except ValueError as exc:
-                    bad.append((number, str(exc)))
+                except (ValueError, RecursionError) as exc:
+                    bad.append((number, exc.__class__.__name__ if isinstance(exc, RecursionError) else str(exc)))
                     continue
                 events.append(event)
                 raws.append(raw)
@@ -189,7 +201,11 @@ class Ledger:
 
     def _append_raw(self, event: dict, prev_hash: str) -> str:
         event = dict(event)
-        event.setdefault("ts", now_iso())
+        if "ts" not in event:
+            event["ts"] = now_iso()
+            from . import clock
+            if clock.test_clock_on():
+                event["clock"] = "pinned"
         event["v"] = SCHEMA_VERSION
         event["prev"] = prev_hash
         raw = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -213,11 +229,29 @@ class Ledger:
         result = self.read()
         for number, error in result.bad_lines:
             problems.append(f"line {number}: unreadable ({error})")
+        from . import clock
+
         expected = GENESIS
+        previous = None
+        wall = datetime.now(timezone.utc)
+        # Tests and the demo pin the clock on purpose; anywhere else a pinned event is a warning sign.
+        allow_pinned = os.environ.get("HOLDOVER_TEST_CLOCK", "").strip() == "1"
         for index, (event, raw) in enumerate(zip(result.events, result.raw_lines), start=1):
+            where = f"event {index} ({event.get('event')} {event.get('id', '')})"
             if event.get("prev") != expected:
-                problems.append(f"event {index} ({event.get('event')} {event.get('id', '')}): chain broken")
+                problems.append(f"{where}: chain broken")
             expected = line_hash(raw)
+            if event.get("clock") == "pinned" and not allow_pinned:
+                problems.append(f"{where}: stamped with a pinned test clock, so its time can't be trusted")
+            moment = clock.parse(event.get("ts"))
+            if moment is None:
+                continue
+            if (moment - wall).total_seconds() > 300:
+                problems.append(f"{where}: timestamp is in the future")
+            # Events are appended in order, so a time that goes backwards means a misdated event.
+            if previous is not None and (previous - moment).total_seconds() > 300:
+                problems.append(f"{where}: timestamp is earlier than the event before it")
+            previous = moment
         return problems
 
 
@@ -263,48 +297,85 @@ def normalize_id(ask_id: str) -> str:
     return text
 
 
+def _text(value) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _opt(value):
+    return value if isinstance(value, str) else None
+
+
+def _valid_check(check) -> bool:
+    """A checklist item from the ledger, with every field it needs as a string."""
+    if not isinstance(check, dict):
+        return False
+    needed = {"cmd": ("command", "sha256"), "file": ("path",), "url": ("url", "sha256")}.get(check.get("type"))
+    return bool(needed) and all(isinstance(check.get(key), str) and check.get(key) for key in needed)
+
+
 def replay(events: list) -> dict:
     """Rebuild every ask's current state from the event list."""
     asks: dict = {}
     for event in events:
         kind = event.get("event")
         ask_id = event.get("id")
+        if not isinstance(ask_id, str):
+            continue
         if kind == "open":
             asks[ask_id] = Ask(
                 id=ask_id,
-                text=event.get("text", ""),
-                kind=event.get("kind", "task"),
-                session=event.get("session"),
-                source=event.get("source", "prompt"),
-                opened_at=event.get("ts", ""),
-                parent=event.get("parent"),
+                text=_text(event.get("text")),
+                kind=event.get("kind") if event.get("kind") in ("task", "question") else "task",
+                session=_opt(event.get("session")),
+                source=_text(event.get("source")) or "prompt",
+                opened_at=_text(event.get("ts")),
+                parent=_opt(event.get("parent")),
+                last_activity=_text(event.get("ts")),
             )
             continue
         ask = asks.get(ask_id)
         if ask is None:
             continue
+        if kind == "nudge":
+            # A reminder Holdover gave, not work on the ask: it doesn't reset staleness.
+            ask.last_nudged = _text(event.get("ts"))
+            continue
         ask.history.append(event)
+        if isinstance(event.get("ts"), str):
+            ask.last_activity = event["ts"]
         if kind == "evidence":
-            ask.evidence.append(event.get("proof", {}))
+            proof = event.get("proof")
+            if not isinstance(proof, dict):
+                continue
+            ask.evidence.append(proof)
+            ask.fresh.append(proof)
+        elif kind == "expect":
+            if event.get("replace"):
+                ask.expects = []
+            checks = event.get("checks")
+            for check in checks if isinstance(checks, list) else []:
+                if _valid_check(check) and check not in ask.expects:
+                    ask.expects.append(check)
         elif kind == "close":
             ask.status = DONE
             ask.verified = bool(event.get("verified"))
-            ask.closed_at = event.get("ts")
-            ask.reason = event.get("reason")
+            ask.closed_at = _opt(event.get("ts"))
+            ask.reason = _opt(event.get("reason"))
         elif kind == "wait":
             ask.status = WAITING
-            ask.reason = event.get("reason")
+            ask.reason = _opt(event.get("reason"))
         elif kind == "drop":
             ask.status = DROPPED
-            ask.closed_at = event.get("ts")
-            ask.reason = event.get("reason")
+            ask.closed_at = _opt(event.get("ts"))
+            ask.reason = _opt(event.get("reason"))
         elif kind == "reopen":
             ask.status = OPEN
             ask.verified = False
+            ask.fresh = []
             ask.closed_at = None
-            ask.reason = event.get("reason")
+            ask.reason = _opt(event.get("reason"))
         elif kind == "retype":
-            ask.kind = event.get("kind", ask.kind)
+            ask.kind = event.get("kind") if event.get("kind") in ("task", "question") else ask.kind
         elif kind == "claim":
             session = event.get("session")
             if session and session not in ask.claims:

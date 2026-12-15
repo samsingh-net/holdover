@@ -7,7 +7,7 @@
       "name": "holdover",
       "source": "./",
       "description": "Asks ledger with proof-gated \"done\".",
-      "version": "0.1.0"
+      "version": "0.2.0"
     }
   ]
 }

@@ -33,11 +33,55 @@ DEFAULTS = {
     "cmd_timeout": 300,
     # Open asks listed at session start.
     "inject_limit": 15,
+    # An open or waiting ask with no activity for this many days is stale
+    # (0 turns staleness off).
+    "stale_days": 3,
+    # At session start, ask Claude to mention stale asks to the person once.
+    "nudge_stale": True,
+    # Add this project to Holdover's projects.json (see registry.py) so `holdover projects`
+    # can sum up asks across projects. Paths only; nothing leaves the computer.
+    "register": True,
     # Extra regexes; a prompt matching any of them is not logged.
     "skip_patterns": [],
     # Extra short replies that are never asks (added to the built-in list).
     "extra_acks": [],
 }
+
+
+# Numbers a config may hold: (lowest, highest). Fractions are allowed only where listed.
+_BOUNDS = {"max_blocks": (1, 100), "max_ask_chars": (50, 100_000), "cmd_timeout": (1, 86_400),
+           "inject_limit": (1, 200), "stale_days": (0, 3650)}
+_FRACTIONS = {"stale_days"}
+
+
+def _ok(key: str, value) -> bool:
+    default = DEFAULTS[key]
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        if isinstance(value, float) and (key not in _FRACTIONS or value != value or value in (float("inf"), float("-inf"))):
+            return False
+        low, high = _BOUNDS.get(key, (0, 1_000_000))
+        return low <= value <= high
+    if isinstance(default, list):
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    return isinstance(value, type(default))
+
+
+def clean_values(loaded) -> dict:
+    """Defaults, overridden by each config value that has the right type.
+
+    A wrong value (``"stale_days": "3 days"``) falls back to its default rather
+    than breaking a hook.
+    """
+    values = dict(DEFAULTS)
+    if isinstance(loaded, dict):
+        for key, value in loaded.items():
+            if key in DEFAULTS and _ok(key, value):
+                values[key] = value
+    return values
 
 
 @dataclass
@@ -78,9 +122,18 @@ def find_project_dir(start: str | os.PathLike | None = None) -> Path:
     if env_dir and Path(env_dir).is_dir():
         return Path(env_dir).resolve()
     base = Path(start or os.getcwd()).resolve()
+    try:
+        home = Path.home().resolve()
+    except (OSError, RuntimeError):
+        home = None
     for folder in _walk_up(base):
-        if (folder / DIR_NAME).is_dir():
+        marker = folder / DIR_NAME
+        # Only a .holdover folder that holds a ledger or a config marks a project.
+        if marker.is_dir() and ((marker / LEDGER_NAME).exists() or (marker / CONFIG_NAME).exists()):
             return folder
+        # Don't let a stray ledger above the repo (or in the home folder) claim this project.
+        if (folder / ".git").exists() or folder == home:
+            break
     for folder in _walk_up(base):
         if (folder / ".git").exists():
             return folder
@@ -91,16 +144,13 @@ def load(start: str | os.PathLike | None = None) -> Settings:
     project = find_project_dir(start)
     override = os.environ.get("HOLDOVER_LEDGER")
     ledger = Path(override).expanduser().resolve() if override else project / DIR_NAME / LEDGER_NAME
-    values = dict(DEFAULTS)
+    loaded = {}
     cfg_file = ledger.parent / CONFIG_NAME
     if cfg_file.is_file():
         try:
             loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                for key, value in loaded.items():
-                    if key in DEFAULTS:
-                        values[key] = value
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             # A broken config must never break the session; defaults apply.
-            pass
+            loaded = {}
+    values = clean_values(loaded)
     return Settings(project_dir=project, ledger_path=ledger, values=values)

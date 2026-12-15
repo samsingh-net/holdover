@@ -60,10 +60,18 @@ def on_session_start(data: dict) -> None:
     if settings.disabled:
         return
     state = ops.ledger_for(settings).state()
+    source = data.get("source", "startup")
+    stale_days = float(settings["stale_days"])
+    nudge_ids = []
+    if settings["nudge_stale"] and source != "compact":
+        # A few at a time: the rest come up at a later session start.
+        nudge_ids = [a.id for a in report.nudge_targets(state, stale_days)][:min(5, int(settings["inject_limit"]))]
     text = report.session_start_context(
-        state, int(settings["inject_limit"]), cli_command(), data.get("session_id"), data.get("source", "startup"))
+        state, int(settings["inject_limit"]), cli_command(), data.get("session_id"), source,
+        stale_days=stale_days, nudge_ids=nudge_ids)
     if text:
         _emit(_context("SessionStart", text))
+        ops.record_nudges(settings, nudge_ids, data.get("session_id"))
 
 
 def on_prompt(data: dict) -> None:
@@ -175,6 +183,15 @@ def on_pre_tool(data: dict) -> None:
         lowered = command.lower()
         mentions = any(name.lower() in lowered for name in names) or str(settings.ledger_path).lower() in lowered
         denied = mentions and (_redirects_into(command, names) or bool(_SHELL_WRITES.search(command)))
+        if "holdover_test_clock" in lowered:
+            _emit({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    "HOLDOVER_TEST_CLOCK is for Holdover's own tests and demo: it stamps ledger events with a "
+                    "made-up time. Run Holdover without it."),
+            }})
+            return
     if denied:
         _emit({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
